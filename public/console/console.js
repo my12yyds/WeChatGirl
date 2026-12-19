@@ -69,6 +69,7 @@ const actions = {
   start: ['启动服务', '正在检查账号与连接，启动通常需要几十秒。'],
   stop: ['停止服务', '停止本项目管理的服务，控制台会继续保持打开。'],
   restart: ['重启并应用', '正在重新读取设置并重启本项目服务。'],
+  'voice-local-start': ['启动本地语音引擎', '加载已配置的本地语音和演唱引擎。完成后可在语音音色页试听。'],
   prepare: ['准备配置', '生成连接配置与插件设置。'],
   setup: ['安装依赖', '按现有锁文件安装依赖，需要联网，可能耗时几分钟。'],
   'wechat-open': ['打开匹配微信', '校验现有客户端和发送组件，然后打开微信。'],
@@ -144,7 +145,7 @@ function updateDraftUI() {
 }
 async function api(route, body, retry = true, options = {}) {
   const response = await fetch(route, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Console-Token': state.token, ...(body !== undefined ? { 'Content-Type': options.binary?'application/octet-stream':'application/json' } : {}) }, ...(body !== undefined ? { body: options.binary?body:JSON.stringify(body) } : {}), signal: AbortSignal.any([...(options.signal?[options.signal]:[]),AbortSignal.timeout(route.startsWith('/api/video-workbench?') ? 210000 : route === '/api/plugins/bundle/download' ? 70000 : route === '/api/vision-test' ? 65000 : /^\/api\/plugins\/speech-recognition\/(?:models|check)$/.test(route) ? 42000 : ['/api/voice-studio/preview-voice','/api/voice-studio/preview-engine','/api/voice-studio/compare-engines'].includes(route) ? 150000 : route === '/api/browse' ? 180000 : route === '/api/fish-notebook/write' || /^\/api\/plugins\/[^/]+\/actions\//.test(route) ? 45000 : 20000)]) });
-  const result = await response.json();
+  const result = response.ok&&options.responseBlob?await response.blob():await response.json();
   if (response.status === 401 && retry) {
     const info = await fetch('/api/info').then(r => r.json());
     if (info.root !== state.root) throw new Error('控制台连接到其他项目，请重新打开当前项目入口。');
@@ -446,7 +447,7 @@ function connectionsPage() {
   const r = state.reader;
   state.readerDraft ??= { dbPath: r?.dbPath ?? '', myWxid: r?.myWxid ?? '', decryptKey: '' };
   return `<div class="section-stack">${dshModels.card()}${dshModels.visionCard()}<section class="card">${header('模型连接', '使用你已在 DSH 中配置的模型。', '', 'plug')}<div class="form-grid">${field('DSH 程序位置', 'runtime.dshDesktop', { full: true, browse: 'exe', placeholder: '选择 DeepSeek Harness.exe', help: '启动时若 DSH 尚未打开，会尝试打开这个程序。' })}</div>${pluginPathField()}<div class="notice plain">${icon('info')}<span>模型从 DSH 列表选择并保存后，下一次请求生效，无需重开 DSH。</span></div></section>
-    ${wechatClientsCard()}<section class="card">${header('微信与读取程序', '选择本机已准备的程序。', '', 'chat')}<div class="form-grid">${field('匹配微信程序位置', 'hook.wechatExecutable', { full: true, browse: 'exe', help: '自动检测结果见上方版本卡。内置匹配版为 4.1.15.13 x64。版本卡会分别核验客户端和对应组件。' })}${field('Python 程序位置', 'runtime.python', { full: true, browse: 'exe', help: '选择已有环境的 python.exe，也可填写可用的 Python 命令。' })}</div>${toggle('遇到更新弹窗时自动取消并重开微信','hook.cancelUpdateAndRestart','默认关闭。发现更新时会提示手动取消。开启后，只操作当前配置的微信，确认取消按钮后尝试重开一次。')}</section>
+    ${wechatClientsCard()}<section class="card">${header('微信与读取程序', '选择本机已准备的程序。', '', 'chat')}<div class="form-grid">${field('匹配微信程序位置', 'hook.wechatExecutable', { full: true, browse: 'exe', help: '自动检测结果见上方版本卡。内置客户端为 4.2.0.12 x64，独立启动不会改动助手绑定。版本卡会分别核验客户端和对应组件。' })}${field('Python 程序位置', 'runtime.python', { full: true, browse: 'exe', help: '选择已有环境的 python.exe，也可填写可用的 Python 命令。' })}</div>${toggle('遇到更新弹窗时自动取消并重开微信','hook.cancelUpdateAndRestart','默认关闭。发现更新时会提示手动取消。开启后，只操作当前配置的微信，确认取消按钮后尝试重开一次。')}</section>
     ${readerConfigurationCard()}
     <section class="card">${header('高级连接选项', '通常无需修改。端口需要互不重复。', '', 'sliders')}<details><summary>展开端口与发送超时设置</summary><div class="form-grid">${field('读取服务端口', 'ports.weflow', { type: 'number', min: 1024, max: 65535 })}${field('消息桥接端口', 'ports.onebot', { type: 'number', min: 1024, max: 65535 })}${field('适配器状态端口', 'ports.adapter', { type: 'number', min: 1024, max: 65535 })}${field('DSH 插件端口', 'ports.dshPlugin', { type: 'number', min: 1024, max: 65535 })}${field('发送后端地址', 'hook.baseUrl', { full: true, help: '必须为本机回环 HTTP 地址，例如 http://127.0.0.1:30001。' })}${field('发送请求超时 / 秒', 'hook.requestTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 5, step: .1 })}${field('回执等待超时 / 秒', 'hook.receiptTimeoutMs', { type: 'number', transform: 'seconds', min: 1, max: 18, step: .1 })}${field('并发发送上限', 'hook.maxConcurrentSends', { type: 'number', min: 1, max: 4, step: 1 })}</div></details></section></div>`;
 }
@@ -662,7 +663,7 @@ async function inspectWeChatClients(force=false) {
   const host=$('#wechat-clients');if(!host)return;
   const output=host.querySelector('[data-wechat-client-result]'),button=host.querySelector('[data-wechat-bundled-open]');
   button.disabled=true;
-  try{const data=await api('/api/wechat-clients'+(force?'?refresh=1':''));if(!host.isConnected)return;output.innerHTML=renderClientResult(data,escapeHtml);button.disabled=!data.bundled?.canLaunch;}
+  try{const data=await api('/api/wechat-clients'+(force?'?refresh=1':''));if(!host.isConnected)return;output.innerHTML=renderClientResult(data,escapeHtml);button.disabled=!(data.bundled?.canLaunch||data.bundled?.canOpenStandalone);}
   catch(error){if(host.isConnected)output.textContent='微信版本检测未完成：'+error.message;}
 }
 async function openMatchingWeChat(button) {
@@ -670,7 +671,13 @@ async function openMatchingWeChat(button) {
   if(state.job?.state==='running')return toast('请等待当前操作完成。');
   button.disabled=true;
   try{
-    const data=await api('/api/wechat-clients?refresh=1'),selected=button.dataset.wechatCompatibleOpen;
+    if(button.hasAttribute('data-wechat-bundled-open')){
+      const opened=await api('/api/wechat-clients/open-bundled',{});
+      toast(opened.alreadyRunning?'内置微信已运行，请从任务栏打开。':'已请求启动内置微信。登录后可在此页重新检测。');
+      return;
+    }
+    const data=await api('/api/wechat-clients?refresh=1');
+    const selected=button.dataset.wechatCompatibleOpen;
     const client=selected?data.clients.find(row=>row.path===selected&&row.canLaunch):data.bundled;
     if(!client?.canLaunch)throw Error(client?.status??'未找到已通过校验的微信，请重新检测。');
     if(data.clients.some(row=>row.running&&row.path!==client.path))throw Error('请先从系统托盘退出正在运行的其他微信，再切换。');
@@ -817,6 +824,54 @@ document.addEventListener('click', event => {
       try{await navigator.clipboard.writeText(number.value);$('#copy-discussion-group').textContent='已复制';}
       catch{number.focus();number.select();}
     };
+    return;
+  }
+  const watch=event.target.closest('[data-helper-watch]');
+  if(watch){
+    const status=watch.closest('article').querySelector('[data-wechat-foreground-result]');
+    if(watch.dataset.nonce){
+      void api('/api/sending-mode/watch-stop',{nonce:watch.dataset.nonce}).catch(error=>{status.textContent=error.message;});
+      return;
+    }
+    const model=watch.hasAttribute('data-helper-model'),label=watch.textContent;
+    return confirmAction(label,model?'两分钟内，仅将文件传输助手中指定编号后的问题发给当前 DSH 模型，可能产生费用。限 500 字，不带历史和工具。回复时会短暂激活微信，仅回复一次。':'请打开文件传输助手并保留空输入框。接下来的两分钟内，电脑会在后台等待指定编号。匹配后将短暂激活微信，自动回复一次固定的确认文字。不会把消息交给模型。','开始等待',async()=>{
+      watch.disabled=true;
+      const states={model:'模型未返回有效文字，请检查 DSH 模型连接及插件版本。',observed:'已收到指定编号并在本机读回回复。请在手机上确认送达。',duplicate:'该编号已回复，已跳过。',expired:'两分钟内没有检测到指定编号。',blocked:'已停止。请保持文件传输助手打开，确认输入框为空。',cancelled:'测试已停止。',unknown:'发送状态未知，请先检查微信。不会自动重试。'};
+      try{
+        let result=await api('/api/sending-mode/watch',{clientPath:watch.dataset.helperWatch,confirm:true,model});
+        watch.dataset.nonce=result.nonce;
+        watch.disabled=false;watch.textContent='停止等待';
+        status.textContent='请用手机发给文件传输助手：WG57 '+result.nonce+(model?' 你的问题（编号前后各一个空格，限两分钟）':'（中间一个空格，限两分钟）');
+        while(result.state==='waiting'&&result.nonce===watch.dataset.nonce){
+          await new Promise(resolve=>setTimeout(resolve,1300));
+          result=await api('/api/sending-mode/watch');
+        }
+        status.textContent=states[result.state]||'测试已结束。';
+      }catch(error){status.textContent=error.message;}
+      finally{delete watch.dataset.nonce;watch.disabled=false;watch.textContent=label;}
+    });
+  }
+  const helperTest=event.target.closest('[data-helper-test]');
+  if(helperTest){
+    return confirmAction('测试微信前台收发','请先在微信中打开文件传输助手并清空输入框。确认后会发送一条带随机编号的测试文字，再检查本机消息列表。不会切换聊天或自动重试。','发送一条测试文字',async()=>{
+      const status=helperTest.closest('article').querySelector('[data-wechat-foreground-result]');
+      helperTest.disabled=true;
+      status.textContent='正在核验微信并测试，请勿切换窗口…';
+      try{status.textContent=(await api('/api/sending-mode/helper-test',{clientPath:helperTest.dataset.helperTest,confirm:true})).message;}
+      catch(error){status.textContent=error.message+' 请先查看微信，避免重复发送。';}
+      finally{helperTest.disabled=false;}
+    });
+  }
+  const foregroundCheck=event.target.closest('[data-wechat-foreground-check]');
+  if(foregroundCheck){
+    const status=foregroundCheck.closest('article').querySelector('[data-wechat-foreground-result]');
+    foregroundCheck.disabled=true;
+    status.textContent='正在检查微信窗口和聊天控件…';
+    void api('/api/sending-mode/check',{clientPath:foregroundCheck.dataset.wechatForegroundCheck}).then(result=>{
+      const controls=result.controls;
+      const checks={search:'搜索框',sessions:'会话列表',messages:'消息列表',input:'可写聊天框',submit:'发送按钮'};
+      status.textContent=controls?Object.entries(checks).map(([key,label])=>label+(controls[key]?' ✓':' 未确认')).join(' · ')+(result.available?'。已找到前台输入和发送控件，未实发，不能确认自动收发。':'。请打开一个具体聊天再检测。未发送消息。'):result.reason||'请更新前台检查组件。';
+    }).catch(error=>{status.textContent=error.message;}).finally(()=>{foregroundCheck.disabled=false;});
     return;
   }
   const clientAction=event.target.closest('[data-wechat-client-refresh],[data-wechat-bundled-open],[data-wechat-compatible-open]');

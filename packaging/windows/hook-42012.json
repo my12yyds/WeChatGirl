@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/sourcepro5/WeChatAgent",
+  "commit": "5e212cf00a7e8f2ec93f3dae94e3277e81db9637",
+  "release": "v0.4.6.1",
+  "license": "MIT",
+  "installerSha256": "e1ba295f44bb2d703acb6963058aa6ea329575e58e8ea4a18e370038b0d96a5a",
+  "nativeSha256": "96de1111e5fb6f69013667a729ae0ad5edab33066961879f467c8ce4c2c38560",
+  "loaderSha256": "ad437367dca13e6edc72329fec1c85ce4cc279e9122c66c36ec62e9bd7977313",
+  "clientSha256": "996c917dece7f99e167a6fbfb69af969247e5de14a994f0505243abb4f021a4c",
+  "coreSha256": "2b3677c3f932daaa4ef84c8b2acd0aee12cbe5a779ff9e740c370761e5c291ce",
+  "acceptanceSource": "Upstream published VERIFICATION-0.4.6.1.json and native build.json; no local real-message acceptance claimed."
+}

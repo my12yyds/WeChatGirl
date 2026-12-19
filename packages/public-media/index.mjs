@@ -1,4 +1,4 @@
-import {DEFAULT_MUSIC_ORDER,externalTrackLink,externalMusicDetail,searchExternalMusic,orderedMusicSearch} from './music-catalog.mjs';
+import {DEFAULT_MUSIC_ORDER,externalTrackLink,resolveQqSongLink,externalMusicDetail,searchExternalMusic,orderedMusicSearch} from './music-catalog.mjs';
 import {parseDuckDuckGoPage} from '../dsh-social-bridge-plugin/search-provider.mjs';
 
 const clean=(value,max=300)=>String(value??'').replace(/<[^>]*>/g,' ').replace(/&(?:amp|lt|gt|quot|#39);/g,s=>({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&#39;':"'"}[s])).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,max);
@@ -90,9 +90,10 @@ export function createPublicMedia({fetchImpl=fetch,now=Date.now,neteaseClient,mu
   }
   async function read(platform,raw,signal){
     if(platform==='music')platform=songLink(raw).platform;
-    const link=platform==='bilibili'?await expand(mediaLink(platform,raw),signal):mediaLink(platform,raw);
+    let link=platform==='bilibili'?await expand(mediaLink(platform,raw),signal):mediaLink(platform,raw);
+    if(platform==='qq'&&link.unresolved)link=await resolveQqSongLink(link,{fetcher:fetchImpl,signal});
     if(['qq','kugou'].includes(platform)){
-      const item=await externalMusicDetail(platform,link.id,{fetcher:fetchImpl,signal});
+      const item=await externalMusicDetail(platform,link.id,{fetcher:fetchImpl,signal,qqRow:link.qqRow});
       return {...item,status:'ready',source:platform,scope:'song_metadata',singingRequest:{tool:'voice-studio__sing',args:{kind:'song',sourceUrl:item.url}}};
     }
     if(platform==='netease'){
@@ -123,7 +124,7 @@ export function createPublicMedia({fetchImpl=fetch,now=Date.now,neteaseClient,mu
     signal=AbortSignal.any([...(signal?[signal]:[]),AbortSignal.timeout(6500)]);signal.throwIfAborted();
     if(args.platform==='music'&&action==='search'){
       const result=await orderedMusicSearch(args.query.trim(),{order:musicOrder?.()??DEFAULT_MUSIC_ORDER,limit,signal,requireRelevant:true,search:async(platform,query,count,{signal})=>{
-        const found=await search(platform,query,count,AbortSignal.any([signal,AbortSignal.timeout(2000)]));
+        const found=await search(platform,query,count,AbortSignal.any([signal,AbortSignal.timeout(platform==='qq'?2900:1700)]));
         if(found.status==='restricted')throw error('MEDIA_PLATFORM_UNAVAILABLE');
         return found.items;
       }});

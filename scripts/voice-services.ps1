@@ -1,4 +1,4 @@
-param([ValidateSet('start','start-singing','stop','status','stop-cosy')][string]$Action='start')
+param([ValidateSet('start','start-local','start-singing','stop','status','stop-cosy')][string]$Action='start')
 $ErrorActionPreference='Stop'
 $voiceWorkspace=Split-Path -Parent $PSScriptRoot
 $voiceBase=Join-Path $voiceWorkspace 'state/voice'
@@ -21,12 +21,18 @@ if($Action -in @('stop','stop-cosy')){
 }
 if($Action -eq 'status'){foreach($voiceName in $voiceRecords.Keys){Write-Output ($voiceName+': '+[bool](Voice-Owned $voiceRecords[$voiceName]))};exit 0}
 $voiceConfigFile=Join-Path $voiceWorkspace 'config/plugins.json'
-if(-not(Test-Path -LiteralPath $voiceConfigFile)){exit 0}
+if(-not(Test-Path -LiteralPath $voiceConfigFile)){
+ if($Action -eq 'start-local'){throw 'VOICE_LOCAL_CONFIG_MISSING'}
+ exit 0
+}
 $voiceNode=(Get-Command node -ErrorAction Stop).Source
 $voiceSettingsText=& $voiceNode (Join-Path $PSScriptRoot 'voice-service-settings.mjs') $voiceWorkspace 2>$null
 if($LASTEXITCODE -ne 0){throw 'VOICE_SERVICE_SETTINGS_UNAVAILABLE'}
 $voiceSettings=$voiceSettingsText|ConvertFrom-Json
-if(-not $voiceSettings.enabled){exit 0}
+if(-not $voiceSettings.enabled){
+ if($Action -eq 'start-local'){throw 'VOICE_LOCAL_CONFIG_MISSING'}
+ exit 0
+}
 $voicePort=[int]$voiceSettings.port
 if($voicePort -lt 1024 -or $voicePort -gt 65534){throw 'VOICE_PORT_INVALID'}
 $voiceBreezeBin=Join-Path $voiceBase 'breeze/runtime/breeze-tts-2-v0.1.6-windows-x64-vulkan/breeze-server.exe'
@@ -38,6 +44,10 @@ if(($voiceSettings.voiceEnabled -ne $false) -and (Test-Path -LiteralPath $voiceB
 if(($voiceSettings.voiceEnabled -ne $false) -and (Test-Path -LiteralPath (Join-Path $voiceServer 'configs/voice_service.json')) -and (Test-Path -LiteralPath (Join-Path $voiceServer '.venv/Scripts/python.exe'))){$voiceServices+=@{name='singing';exe=(Join-Path $voiceServer '.venv/Scripts/python.exe');port=19882;marker='-m feiyu_voice_service';cwd=$voiceServer;args='-B -m feiyu_voice_service --host 127.0.0.1 --port 19882'}}
 $voiceServices+=@($voiceSettings.models|Where-Object {$_ -and $_.ready -and (Test-Path -LiteralPath $_.exe)})
 if($Action -eq 'start-singing'){$voiceServices=@($voiceServices|Where-Object {$_.name -eq 'singing'})}
+if($Action -eq 'start-local'){
+ $voiceServices=@($voiceServices|Where-Object {$_.name -in @('breeze','singing','cosyvoice')})
+ if(!$voiceServices.Count){throw 'VOICE_LOCAL_COMPONENTS_MISSING'}
+}
 foreach($voiceService in $voiceServices){
  $voiceName=$voiceService.name
  if($voiceRecords.ContainsKey($voiceName) -and (Voice-Owned $voiceRecords[$voiceName])){continue}

@@ -22,7 +22,7 @@ function credentials(platform,rows,now=Date.now()){
     const key=decode(val(keyName));
     if(!/^[a-zA-Z0-9_+/.=~-]{8,4096}$/.test(key))return null;
     const expiresAt=Math.min(jar.get(identity).expiry??Infinity,jar.get(keyName).expiry??Infinity);
-    return {userId:val(identity).replace(/^o?0*/i,''),key,expiresAt:Number.isFinite(expiresAt)?expiresAt:null,
+    return {userId:val(identity).replace(/^o?0*/i,''),key,loginType:key.startsWith('W_X')||val('login_type')==='2'?1:2,expiresAt:Number.isFinite(expiresAt)?expiresAt:null,
       cookie:[...jar].map(([name,item])=>name+'='+item.value).join('; ')};
   }
   const raw=val('KuGoo');

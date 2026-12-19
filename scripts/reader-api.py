@@ -1239,7 +1239,7 @@ def serve(reader, port, token):
                     self.respond({'stickers':reader.sticker_candidates(query.get('conversationKey',[''])[0],query.get('query',[''])[0][:500])})
                 elif re.fullmatch(r'/api/v1/stickers/[a-f0-9]{64}',url.path):
                     resource=reader.resolve_sticker(url.path.rsplit('/',1)[1],query.get('conversationKey',[''])[0])
-                    if query.get('format',[''])[0]=='gif-41513':
+                    if query.get('format',[''])[0] in ('gif-41513','gif-42012'):
                         resource=stage_current_sticker(reader.root,resource)
                     self.respond(resource)
                 else:

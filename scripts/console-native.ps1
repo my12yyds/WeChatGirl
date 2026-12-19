@@ -1,4 +1,4 @@
-param([ValidateSet('exe','folder','workspace','zip','protect')][string]$Kind)
+﻿param([ValidateSet('exe','folder','workspace','zip','protect')][string]$Kind)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)

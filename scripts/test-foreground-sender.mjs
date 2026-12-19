@@ -48,3 +48,35 @@ test('4.1.15.13 quote delivery requires the exact original server ID and submits
  await assert.rejects(hook.send('private','42','hello','quote-1',null,undefined,'1235'),/TEXT_DELIVERY_ID_CONFLICT/);
  assert.deepEqual(calls,{foreground:1,native:0});
 });
+
+import {monitorHelper} from './foreground-sender.mjs';
+function helperFixture(states){
+  const calls=[];let closed=false;
+  const sender={async send(payload){calls.push(payload);const r=states.shift();if(r instanceof Error)throw r;return r;},close(){closed=true;}};
+  const run=opts=>monitorHelper('root','Weixin.exe','01234567',{sender,wait:async()=>{},...opts});
+  return {calls,run,closed:()=>closed};
+}
+test('helper responds once after matching input and closes its worker',async()=>{
+  const f=helperFixture([{state:'waiting'},{state:'received'},{state:'observed'}]);
+  assert.equal(await f.run(),'observed');
+  assert.deepEqual(f.calls.map(x=>x.backgroundHelper),['check','check','reply']);
+  assert.ok(f.closed());
+});
+test('helper refuses stale or ambiguous input and never retries unknown delivery',async()=>{
+  for(const [states,expected] of [[[ {state:'replied'} ],'duplicate'],[[{state:'ambiguous'}],'blocked'],[[{state:'received'},Error('timeout')],'unknown'],[[{state:'received'},{attempted:true}],'unknown'],[[{state:'received'},{attempted:false}],'blocked']]){
+    const f=helperFixture(states);assert.equal(await f.run(),expected);
+    assert.ok(f.calls.filter(x=>x.backgroundHelper==='reply').length<=1);assert.ok(f.closed());
+  }
+});
+test('model response binds to its original question and strips control characters',async()=>{
+  const f=helperFixture([{state:'question:23+19?'},{state:'observed'}]);
+  assert.equal(await f.run({generate:async q=>{assert.equal(q,'23+19?');return '42\n';}}),'observed');
+  assert.equal(f.calls[1].question,'23+19?');assert.equal(f.calls[1].answer,'42');
+});
+test('no send after cancel, expiry or model failure',async()=>{
+  const ac=new AbortController();
+  for(const [opts,state] of [[{timeoutMs:0},'expired'],[{generate:async()=>{throw Error()}},'model'],[{generate:async()=>{ac.abort();return 'hi'},signal:ac.signal},'cancelled']]){
+    const f=helperFixture([{state:'question:test'}]);assert.equal(await f.run(opts),state);
+    assert.ok(!f.calls.some(x=>x.backgroundHelper==='reply'));
+  }
+});

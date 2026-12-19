@@ -153,3 +153,31 @@ test('official window captures only matching music cookies and clears its isolat
   assert.deepEqual(states,['official-window','saving','logged-in']);
   assert.equal(cleanup,1);
 });
+
+test('QQ uses media MID and alternate full-stream request without accepting previews or wrong recordings',async()=>{
+  const alternateMid='00000AaBbC1234';
+  const media='M500'+alternateMid+'.mp3';
+  const requests=[];
+  const accounts={session:async()=>({userId:'12345',loginType:1,key:'fixture_music_qq_token',cookie:'qm_keyst=fixture_music_qq_token'})};
+  const track=await externalMusicDetail('qq',mid,{accounts,audio:true,fetcher:async(raw,options)=>{
+    const url=new URL(raw);
+    if(url.hostname==='c.y.qq.com')return json({code:0,data:[{mid,title:'小星星',interval:115,pay:{pay_play:1},file:{media_mid:alternateMid,size_96aac:750,size_128mp3:1000}}]});
+    const payload=JSON.parse(options.body);
+    assert.equal(payload.comm.tmeLoginType,1);
+    assert.match(payload.req.param.guid,/^[1-9]\d{9}$/);
+    assert.deepEqual(payload.req.param.songmid,[mid,mid]);
+    assert.deepEqual(payload.req.param.filename,['C400'+alternateMid+'.m4a',media]);
+    requests.push(payload.req.method);
+    return json({code:0,req:{code:0,data:{
+      sip:['https://aqqmusic.tc.qq.com/','https://sjy6.stream.qqmusic.qq.com/'],
+      midurlinfo:requests.length===1?[{songmid:mid,result:104003}]:[
+        {songmid:mid,result:0,purl:'C400'+alternateMid+'.m4a?vkey=trial',is_free_part:1},
+        {songmid:mid,result:0,purl:media+'?vkey=fixture'}
+      ]
+    }}});
+  }});
+  assert.deepEqual(requests,['CgiGetVkey','CgiGetEVkey']);
+  assert.equal(track.sourceUrl,trackUrl('qq',mid));
+  assert.equal(track.expectedBytes,1000);
+  assert.equal(track.audioAlternatives.length,1);
+});

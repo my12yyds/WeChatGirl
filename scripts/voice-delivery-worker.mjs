@@ -8,6 +8,15 @@ import {voiceSendReadyAt} from '../packages/voice-studio/delivery-policy.mjs';
 import {readSendingMode} from '../packages/wechat-send-policy.mjs';
 import {validMention} from '../components/qq-bridge/src/core/group-mentions.js';
 import {suppressedGroupJob} from '../packages/plugin-api/group-mute.mjs';
+export function nativeVoicePayload(adapter,job,wxid,source){
+  if(adapter.status.version!=='4.2.0.12')return {wxidorgid:wxid,path:source,md5:job.md5,size:job.size,duration_ms:job.durationMs};
+  if(adapter.status.native_voice_protocol!=='silk-receipt-v1'||!Number.isSafeInteger(job.durationMs)||job.durationMs<1||job.durationMs>60000||
+     !/^[a-zA-Z0-9_-]{1,127}$/.test(adapter.ownWxid??''))throw voiceError('VOICE_NATIVE_VERSION_UNSUPPORTED');
+  const bytes=fs.readFileSync(source);
+  if(bytes.length!==job.size||bytes.length>1024*1024||crypto.createHash('md5').update(bytes).digest('hex')!==job.md5||!bytes.subarray(0,10).equals(Buffer.from('\x02#!SILK_V3')))throw voiceError('VOICE_STAGED_INVALID');
+  const id=crypto.createHash('sha256').update(JSON.stringify([job.id,job.md5,job.durationMs,job.segmentIndex??0])).digest('hex').slice(0,32);
+  return {wxidorgid:wxid,accountWxid:adapter.ownWxid,operationId:[id.slice(0,8),id.slice(8,12),id.slice(12,16),id.slice(16,20),id.slice(20)].join('-'),silkBase64:bytes.toString('base64'),durationMs:job.durationMs};
+}
 export async function verifyVoicePayload(root,job,{signal}={}){
   if(!/^[a-f0-9]{64}$/.test(job.id??''))return null;
   try{
@@ -80,7 +89,8 @@ export class VoiceDeliveryWorker{
         if(suppressedGroupJob(adapter.directory,job.key,job.createdAt)){job.state='cancelled';job.error='GROUP_MUTED';this.save(job);return;}
         job.baseline=rows.map(rowKey);job.startedAt=now;job.account=identity.account;job.wxid=wxid;
         if(this.store.cancelled(job))return;if(!this.store.allowed(job)||signal.aborted)throw voiceError('VOICE_ACCESS_CHANGED');job.state='submitting';this.save(job);
-        try{const response=await adapter.native('/SendVoiceMsg',{wxidorgid:wxid,path:source,md5:job.md5,size:job.size,duration_ms:job.durationMs},identity.account);if(response?.ret!==0)throw voiceError('VOICE_NATIVE_REJECTED');}
+        const payload=nativeVoicePayload(adapter,job,wxid,source);
+        try{const response=await adapter.native('/SendVoiceMsg',payload,identity.account);if(response?.ret!==0)throw voiceError('VOICE_NATIVE_REJECTED');}
         catch(error){if(error.code==='VOICE_NATIVE_REJECTED'||/^API_HTTP_(400|401|403|409|429)$/.test(error.message??'')){job.state='failed';throw error;}job.error='VOICE_SUBMISSION_UNCERTAIN';}
         if(this.store.cancelled(job))return;job.state='submitted';this.save(job);
       }finally{adapter.targetsSending.delete(lock);}

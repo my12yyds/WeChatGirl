@@ -95,3 +95,15 @@ test('console dispatch requires its token and only schedules the fixed importer'
   assert.deepEqual(invoked.args, [path.join(f.root, 'scripts/import-dsh-plugin.mjs')]);
   assert.equal(invoked.timeoutMs, 240000);
 });
+
+test('Cordis 0.3 root symbol and legacy context share and release tool hooks safely',async()=>{
+  const {trackToolOrigins}=await import('../packages/dsh-social-bridge-plugin/plugin-catalog.mjs');
+  let installs=0,disposed=0;
+  const reflect={accessor(){installs++;return ()=>{disposed++}}};
+  const root={reflect};
+  const modern={reflect,[Symbol.for('cordis.root')]:root,get:()=>({register(){}}),get root(){throw Error('undeclared root')}};
+  const first=trackToolOrigins(modern),second=trackToolOrigins({root,reflect,get:modern.get});
+  assert.equal(installs,1);
+  first();first();assert.equal(disposed,0);
+  second();assert.equal(disposed,1);
+});

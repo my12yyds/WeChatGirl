@@ -133,6 +133,7 @@ export class HookOneBot {
     const native = await this.native('/WeChatAgent/health').catch(error=>{throw healthError(error,'HOOK','hook-health',this.hook.baseUrl);});
     if(!native || typeof native!=='object')fail('HOOK_HEALTH_INVALID_RESPONSE');
     this.status.native_image_send=native.nativeImageSend===true;
+    this.status.native_voice_protocol=native.nativeVoiceProtocol==='silk-receipt-v1'?'silk-receipt-v1':'';
     this.status.compatibility_file_send=native.version==='4.1.15.13'&&compatibilityMediaEnabled(this.project);
     this.status.native_sticker_send = native.nativeStickerSend===true;this.status.native_file_send=native.nativeFileSend===true;this.status.native_voice_send=native.nativeVoiceSend===true;this.status.native_mention_send=native.nativeMentionSend===true;this.status.fileTransfer='durable-outbox-v1';
     this.status.hook_connected = true; this.status.version = native.version ?? '';
@@ -419,7 +420,7 @@ export class HookOneBot {
       if(!attempt){
         if(mode==='native'&&!this.status.native_sticker_send)fail('NATIVE_STICKER_UNAVAILABLE');
         if(deadlineAt!==undefined&&Date.now()>=deadlineAt)fail('STICKER_DELIVERY_EXPIRED');
-        const format=this.hook.expectedVersion==='4.1.15.13'?'&format=gif-41513':'';
+        const format=this.hook.expectedVersion==='4.2.0.12'?'&format=gif-42012':this.hook.expectedVersion==='4.1.15.13'?'&format=gif-41513':'';
         const sticker=mode==='foreground'?{id,fields:{md5:''},path:''}:await this.reader('/api/v1/stickers/'+id+'?conversationKey='+encodeURIComponent(conversationKey)+format);
         if(sticker.id!==id || mode!=='foreground'&&(sticker.conversationKey!==conversationKey || !/^[a-f0-9]{32}$/.test(sticker.fields?.md5??'')))fail('STICKER_BINDING_INVALID');
         const currentRows=await this.messages(wxid);

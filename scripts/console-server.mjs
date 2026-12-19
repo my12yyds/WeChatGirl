@@ -3,6 +3,7 @@ import {interfacePreferences} from './interface-preferences.mjs';
 import {replay as replayGroupPolicy} from '../optional-extensions/group-behavior/lib/policy.mjs';
 import {feedbackSnapshot,saveFeedback} from '../packages/dsh-social-bridge-plugin/assistant-feedback.mjs';
 import {createMemoryConsole} from './memory-console.mjs';
+import {createMemoryTransfer,MEMORY_TRANSFER_LIMIT} from './memory-transfer.mjs';
 import {createPeopleConsole} from './people-console.mjs';
 import {createMemoryEvaluation} from './memory-evaluation-console.mjs';
 import {PeopleMemory} from '../packages/plugin-api/people-memory.mjs';
@@ -38,7 +39,7 @@ import {createVoiceDownloads} from './voice-downloads.mjs';
 import {createVoiceComponents} from './voice-components.mjs';
 import {createSpeechPluginConsole} from './speech-plugin-console.mjs';
 import {hostCompatibility} from '../packages/plugin-api/contract.mjs';
-import {ForegroundSender} from './foreground-sender.mjs';
+import {ForegroundSender,monitorHelper} from './foreground-sender.mjs';
 import {createClientDetector} from './wechat-clients.mjs';
 import {compatibilityStickersEnabled} from '../packages/wechat-send-policy.mjs';
 import {createVideoConsole,VIDEO_INPUT_LIMIT,videoVisionRequest} from './video-console.mjs';
@@ -118,6 +119,8 @@ export function validateConsoleConfig(config, root) {
 import {allowedConversation,validateConversationSettings,conversationWorkMode} from '../packages/dsh-social-bridge-plugin/conversation-policy.mjs';
 export function createConsole({ root = projectRoot, port = 3210, runner, readerSetup = runReaderSetup, accountVerifier = verifyWeChatAccount, fetchImpl = fetch, nodeExecutable = process.execPath, filePicker, onQuit, processProbe, processStop, officialLogin, externalMusicLogin, speechCapabilities, wechatClientScan } = {}) {
   const updates=createUpdateChecker({root,fetchImpl});
+  let testingHelper=false,helperWatch;
+  const watchStatus=()=>({state:helperWatch?.state??'idle',nonce:helperWatch?.nonce});
   const wechatClients=createClientDetector(root,{scan:wechatClientScan});
   const publicDir = path.join(projectRoot, 'public', 'console');
   const pluginInstaller=new PluginInstaller(root);const pluginBundles=new PluginBundles(root,projectRoot,pluginInstaller,{fetcher:fetchImpl});
@@ -140,6 +143,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
   let statusPromise; let statusTime = 0;
   const memoryView=createMemoryConsole({root,configFor:()=>snapshot().config,plugin});
   const peopleView=createPeopleConsole({root,configFor:()=>snapshot().config,plugin});
+  const memoryTransfer=createMemoryTransfer({root,configFor:()=>snapshot().config});
   const memoryEvaluation=createMemoryEvaluation({root,configFor:()=>snapshot().config,plugin});
   const snapshot = () => {
     const raw = fs.readFileSync(fs.existsSync(configFile) ? configFile : path.join(root, 'config', 'wechatagent.example.json'), 'utf8');
@@ -280,11 +284,12 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
     const ps = (file, ...args) => ({ exe: windowsPowerShellExecutable(), args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(root, 'scripts', 'console-powershell.ps1'), '-ScriptPath', path.join(root, 'scripts', file), '-ArgumentsBase64', Buffer.from(JSON.stringify(args), 'utf8').toString('base64')] });
     const node = (file, ...args) => ({ exe: nodeExecutable, args: [path.join(root, 'scripts', file), ...args] });
     if (['start', 'stop', 'restart', 'prepare'].includes(action)) return ps('manage.ps1', action);
+    if (action === 'voice-local-start') return ps('voice-services.ps1', 'start-local');
     if (action === 'setup') return ps(fs.existsSync(path.join(root, 'config', 'distribution.json')) ? 'check-runtime.ps1' : 'setup.ps1');
     if (action === 'dsh-open') return ps('launch-dsh.ps1');
     if (action === 'dsh-plugin-import') return node('import-dsh-plugin.mjs');
     if (action === 'wechat-open') return ps('launch-hook-wechat.ps1', ...(fs.existsSync(path.join(root,'state/hook/native/build.previous.json')) ? ['-UpdateHook'] : []));
-    if (action === 'hook-build') return ps('build-hook.ps1');
+    if (action === 'hook-build') return ps('build-hook.ps1','-TargetVersion',snapshot().config.hook.expectedVersion);
     if (action === 'hook-pin') return ps('pin-hook-client.ps1');
     if (action === 'hook-unpin') return ps('pin-hook-client.ps1', '-Unlock');
     if (action === 'hook-check') return node('hook-onebot.mjs', '--check');
@@ -470,7 +475,9 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       }
       if (req.method === 'GET' && route === '/api/info') return reply(200, { project: 'WeChatGirl Console', root, version: 1, token: csrf });
       if (req.headers['x-console-token'] !== csrf) throw fault('控制台连接已更新，请刷新页面。', 401);
+      if(req.method==='GET'&&route==='/api/sending-mode/watch')return reply(200,watchStatus());
       if(req.method==='GET'&&route==='/api/wechat-clients')return reply(200,await wechatClients.inspect({force:url.searchParams.get('refresh')==='1'}));
+      if(req.method==='GET'&&route==='/api/voice-studio/song-wav')return reply(200,voiceConsole.exportSong(url.searchParams.get('id')),'audio/wav');
       if(req.method==='GET'&&route==='/api/updates')return reply(200,await updates.check());
       if(req.method==='GET'&&route==='/api/assistant-feedback')return reply(200,feedbackSnapshot(root));
       if(req.method==='GET'&&route==='/api/memory')return reply(200,memoryView.overview());
@@ -599,7 +606,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
         }catch(error){if(controller.signal.aborted)return;throw error;}
       }
       if (!req.headers['content-type']?.startsWith('application/json')) throw fault('请使用控制台表单。', 415);
-      const body = await readBody(req,['/api/sticker-manager/import','/api/plugins/bundle/inspect','/api/plugins/inspect','/api/voice-studio/import-song','/api/voice-studio/voices','/api/vision-test'].includes(route)?11300000:128*1024);
+      const body = await readBody(req,route.startsWith('/api/memory/transfer/')?MEMORY_TRANSFER_LIMIT:['/api/sticker-manager/import','/api/plugins/bundle/inspect','/api/plugins/inspect','/api/voice-studio/import-song','/api/voice-studio/voices','/api/vision-test'].includes(route)?11300000:128*1024);
       if(route==='/api/updates/check')return reply(200,await updates.check({force:true}));
       if (route === '/api/jobs') return reply(202, startJob(body));
       assertIdle();
@@ -623,13 +630,83 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
       if(route==='/api/voice-studio/song')return reply(200,voiceConsole.song(body));
       if(route==='/api/voice-studio/compare-engines')return reply(200,await voiceConsole.compareEngines(body));
       if(route==='/api/voice-studio/test')return reply(200,voiceConsole.test(body));
-      if(route==='/api/sending-mode/check'){
+      if(route==='/api/wechat-clients/open-bundled'){
+        const data=await wechatClients.inspect({force:true});
+        const client=data.bundled;
+        const folder=path.resolve(root,'state/hook/wechat-4.2.0.12');
+        if(!client?.canOpenStandalone||path.resolve(client.path)!==path.join(folder,'Weixin.exe')||
+           fs.existsSync(path.join(folder,'version.dll'))||!fs.existsSync(folder)||
+           fs.readdirSync(folder).some(name=>/\.dll$/i.test(name)))throw fault('内置微信未通过独立启动校验，请修复安装。',409);
+        if(data.clients.some(row=>row.running&&!row.bundled))throw fault('请先从系统托盘完整退出正在运行的其他微信。',409);
+        if(!client.running)await new Promise((resolve,reject)=>{
+          const child=spawn(client.path,[],{cwd:folder,detached:true,stdio:'ignore',shell:false});
+          child.once('error',()=>reject(fault('内置微信启动失败，请检查安装目录。',503)));
+          child.once('spawn',()=>{child.unref();resolve();});
+        });
+        return reply(200,{alreadyRunning:client.running===true});
+      }
+      if(route==='/api/sending-mode/watch-stop'){
+        if(helperWatch?.nonce===body.nonce)helperWatch?.controller.abort();
+        return reply(200,watchStatus());
+      }
+      if(route==='/api/sending-mode/watch'){
+        if(body.confirm!==true||testingHelper)throw fault('已有测试正在运行或尚未确认。',409);
+        testingHelper=true;
+        try{
+          const {clients}=await wechatClients.inspect({force:true});
+          const client=clients.find(row=>row.path===body.clientPath&&row.canProbeForeground&&['4.2.0.12','4.2.1.57'].includes(row.version));
+          if(!client)throw fault('请打开微信 4.2.0.12 或 4.2.1.57 并重新检测。',409);
+          const controller=new AbortController(),nonce=crypto.randomBytes(4).toString('hex');
+          helperWatch={nonce,controller,state:'waiting'};
+          const generate=body.model===true?async(question,signal)=>(await plugin('/helper-question',{question},{signal})).text:undefined;
+          void monitorHelper(root,client.path,nonce,{signal:controller.signal,generate})
+            .then(state=>{helperWatch.state=state;},()=>{helperWatch.state='unknown';})
+            .finally(()=>{testingHelper=false;});
+          return reply(200,watchStatus());
+        }catch(error){testingHelper=false;throw error;}
+      }
+      if(route==='/api/sending-mode/helper-test'){
+        if(body.confirm!==true||testingHelper)throw fault('请确认测试并等待上一次测试结束。',409);
+        testingHelper=true;
         const sender=new ForegroundSender(root);
-        try{return reply(200,{available:await sender.probe(path.resolve(root,snapshot().config.hook.wechatExecutable))});}
-        catch(error){return reply(200,{available:false,reason:error.message});}
+        try{
+          const {clients}=await wechatClients.inspect({force:true});
+          const candidate=clients.find(row=>row.path===body.clientPath&&row.canProbeForeground&&['4.2.0.12','4.2.1.57'].includes(row.version));
+          if(!candidate)throw fault('请重新检测微信 4.2.0.12 或 4.2.1.57 的运行状态与签名。',409);
+          const result=await sender.send({helperTest:true,executable:candidate.path}).catch(()=>({attempted:true}));
+          return reply(200,{observed:result.accepted===true,message:result.accepted?
+            '已在文件传输助手的消息列表读到测试文字。仅确认本机显示，未验证手机接收或自动回复。':
+            result.attempted?'提交结果未知，请先查看微信。程序不会重发。':'未提交。请先打开文件传输助手，保留空输入框，测试期间不要切换窗口。'});
+        }finally{testingHelper=false;sender.close();}
+      }
+      if(route==='/api/sending-mode/check'){
+        let executable;
+        if(body.clientPath!==undefined){
+          const {clients}=await wechatClients.inspect({force:true});
+          const candidate=clients.find(row=>row.path===body.clientPath&&row.canProbeForeground);
+          if(!candidate)throw fault('只可检查刚检测到的、正在运行的腾讯签名微信。请重新检测。',409);
+          executable=candidate.path;
+        }else executable=path.resolve(root,snapshot().config.hook.wechatExecutable);
+        const sender=new ForegroundSender(root);
+        try{
+          const result=await sender.send({probe:true,executable});
+          const available=result.accepted===true;
+          return reply(200,{available,controls:result.controls,reason:available?undefined:result.code==='FOREGROUND_WINDOW_AMBIGUOUS'
+            ?'找不到唯一的微信主窗口。请打开已登录的微信主界面后再检查。'
+            :'当前窗口未暴露可用的聊天控件。请确认已登录并进入聊天列表。'});
+        }
+        catch{return reply(200,{available:false,reason:'前台检查组件未响应，请确认桌面已解锁后重试。'});}
         finally{sender.close();}
       }
       if(route==='/api/people-memory/forget'){await assertMemoryWriterReady();const account=activeReaderAccount(root);if(!account.id||body.scope!==account.id||body.confirmed!==true)throw fault('账号已变化或尚未确认，请刷新。',409);return reply(200,new PeopleMemory({root,accountScope:hash(account.id),accountId:account.id}).forget(body.id));}
+      if(route==='/api/memory/transfer/export')return reply(200,memoryTransfer.exportPack(body));
+      if(route==='/api/memory/transfer/preview')return reply(200,memoryTransfer.preview(body));
+      if(route==='/api/memory/transfer/apply'){
+        let memoryHealth;try{memoryHealth=await plugin('/health');}catch{}
+        if(memoryHealth?.ok&&memoryHealth.memoryMigration!=='portable-identity-v1')
+          throw fault('请从托盘完整重开 DSH，让它加载新版记忆识别后再导入。',409);
+        return reply(200,memoryTransfer.apply(body));
+      }
       if(route==='/api/memory/people'){await assertMemoryWriterReady();return reply(200,peopleView.change(body));}
       if(route==='/api/memory/evaluation')return reply(200,memoryEvaluation.start(body));
       if(route==='/api/memory/evaluation/cancel')return reply(200,memoryEvaluation.cancel(body));
@@ -853,7 +930,7 @@ export function createConsole({ root = projectRoot, port = 3210, runner, readerS
     };
     listen();
   });
-  server.on('close',()=>{pluginInstaller.dispose();speechChecks.close();voiceDownloads.cancel();musicConsole.close();});
+  server.on('close',()=>{helperWatch?.controller.abort();pluginInstaller.dispose();speechChecks.close();voiceDownloads.cancel();musicConsole.close();});
   server.once('close',()=>memoryEvaluation.close());
   return { server, shutdown, isBusy: () => shuttingDown || !!activeJob || protectingCredential || processRecoveryBusy || voiceComponents.busy, close: () => { memoryEvaluation.close();server.closeAllConnections(); server.close(); }, start };
 }

@@ -11,8 +11,8 @@ if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Client di
 $links = @(Get-ChildItem -LiteralPath $directory -Recurse -Force -Attributes ReparsePoint)
 if ($links.Count) { throw 'Linked client content found; inspect before permission changes.' }
 $version=[string]$config.hook.expectedVersion
-if($version -notin @('4.1.10.27','4.1.15.13')){throw 'Unsupported client protection version.'}
-$backupFile = Join-Path $scope $(if($version -eq '4.1.10.27'){'client-pin-acl.json'}else{'client-pin-acl-4.1.15.13.json'})
+if($version -notin @('4.1.10.27','4.1.15.13','4.2.0.12')){throw 'Unsupported client protection version.'}
+$backupFile = Join-Path $scope $(if($version -eq '4.1.10.27'){'client-pin-acl.json'}else{'client-pin-acl-'+$version+'.json'})
 if ($Unlock) {
     if (Test-Path -LiteralPath $backupFile) {
         $saved = Get-Content -LiteralPath $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json

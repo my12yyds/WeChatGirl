@@ -1,7 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$PayloadRoot,
   [Parameter(Mandatory=$true)][string]$OutputDirectory,
-  [string]$Version = '0.5.14',
+  [string]$Version = '0.5.15',
   [string]$VoiceComponentsZip = '',
   [switch]$Resume,
   [switch]$InstallerTestMode

@@ -75,12 +75,25 @@ public static class WhaleForeground {
     mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
     return true;
   }
-  public static bool Probe(string exe) {
+  static bool Writable(AutomationElement field) {
+    object pattern;
+    return field!=null && field.Current.IsEnabled && field.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)
+      && !((ValuePattern)pattern).Current.IsReadOnly;
+  }
+  static bool NamedList(AutomationElement root,string name) {
+    return root.FindFirst(TreeScope.Descendants,new AndCondition(
+      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.List),
+      new PropertyCondition(AutomationElement.NameProperty,name)))!=null;
+  }
+  // A searchable window alone cannot safely submit a reply. Never return titles or messages.
+  public static bool[] Inspect(string exe) {
     var root=Window(exe);
     var input=Find(root,"chat_input_field");
-    var search=SearchBox(root);var tab=ChatTab(root);
-    object value;System.Windows.Point point;
-    return (input!=null&&input.TryGetCurrentPattern(ValuePattern.Pattern,out value)) || (search!=null&&search.TryGetCurrentPattern(ValuePattern.Pattern,out value)) || (tab!=null&&tab.TryGetClickablePoint(out point));
+    var buttons=root.FindAll(TreeScope.Descendants,new AndCondition(
+      new PropertyCondition(AutomationElement.NameProperty,"发送"),
+      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Button)));
+    return new bool[]{Writable(SearchBox(root)),NamedList(root,"会话"),NamedList(root,"消息"),
+      Writable(input)&&!String.IsNullOrWhiteSpace(input.Current.Name),buttons.Count==1};
   }
   // Follow the local DeepSeekGirl driver's activation sequence for a verified window.
   static bool ActivateWindow(IntPtr handle) {
@@ -110,7 +123,7 @@ public static class WhaleForeground {
     if(!ActivateWindow(handle))throw new Exception("FOREGROUND_FOCUS_REQUIRED");
     EnsureChatPage(root,handle);
     var input=Find(root,"chat_input_field");
-    if(input==null||input.Current.Name!=name){
+    if(input==null||!Target(root,input,name)){
       var search=SearchBox(root);
       if(search==null)throw new Exception("FOREGROUND_SEARCH_UNAVAILABLE");
       search.SetFocus();
@@ -134,33 +147,123 @@ public static class WhaleForeground {
         if(GetForegroundWindow()!=handle)throw new Exception("FOREGROUND_FOCUS_CHANGED");
         root=AutomationElement.FromHandle(handle);
         input=Find(root,"chat_input_field");
-        if(input!=null&&input.Current.Name==name)break;
+        if(input!=null&&Target(root,input,name))break;
         Thread.Sleep(100);
       }
     }
-    if(input==null||input.Current.Name!=name||GetForegroundWindow()!=handle)throw new Exception("FOREGROUND_TARGET_CHANGED");
+    if(input==null||!Target(root,input,name)||GetForegroundWindow()!=handle)throw new Exception("FOREGROUND_TARGET_CHANGED");
     return root;
   }
   static AutomationElement EmptyInput(AutomationElement root,string name){
     var input=Find(root,"chat_input_field");
-    if(input==null||input.Current.Name!=name)throw new Exception("FOREGROUND_TARGET_CHANGED");
+    if(input==null||!Target(root,input,name))throw new Exception("FOREGROUND_TARGET_CHANGED");
     object pattern;
     // Never overwrite a user's unsent draft.
     if(!input.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)||!String.IsNullOrEmpty(((ValuePattern)pattern).Current.Value))throw new Exception("FOREGROUND_DRAFT_PRESENT");
     return input;
   }
+  static bool Target(AutomationElement root,AutomationElement input,string name){
+    var label=input.Current.Name;
+    if(label==name)return true;
+    if(name!=HelperName||label!=HelperName+"长按鼠标 语音输入")return false;
+    return root.FindFirst(TreeScope.Descendants,new AndCondition(
+      new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.Text),
+      new PropertyCondition(AutomationElement.NameProperty,HelperName)))!=null;
+  }
+  const string HelperName="文件传输助手";
+  static AutomationElement HelperList(AutomationElement root){
+    var input=Find(root,"chat_input_field");
+    if(input==null||!Target(root,input,HelperName))throw new Exception("FOREGROUND_TARGET_CHANGED");
+    var list=Find(root,"chat_message_list");
+    if(list==null || list.Current.Name!="消息")throw new Exception("FOREGROUND_MESSAGES_UNAVAILABLE");
+    return list;
+  }
+  static bool HelperContains(AutomationElement root,string text){
+    return HelperList(root).FindAll(TreeScope.Children,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem))
+      .Cast<AutomationElement>().Any(e=>(e.Current.Name??"").Trim()==text);
+  }
+  // Scope the background monitor to a single random test marker. Never expose chat bodies.
+  public static string BackgroundHelper(string exe,string nonce,string action,string question,string answer){
+
+    if(!System.Text.RegularExpressions.Regex.IsMatch(nonce??"",@"\A[a-f0-9]{8}\z"))throw new Exception("FOREGROUND_INVALID_TEST");
+    var root=Window(exe);
+    var handle=new IntPtr(root.Current.NativeWindowHandle);
+    var prompt="WG57 "+nonce;
+    var reply="WeChatGirl 已收到 "+nonce;
+    var assistant="WG57答 "+nonce+" ";
+    if(action=="check"||action=="ask"){
+      var items=HelperList(root).FindAll(TreeScope.Children,new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem))
+        .Cast<AutomationElement>().Select(e=>(e.Current.Name??"").Trim()).ToArray();
+      if(items.Any(t=>t==reply||t.StartsWith(assistant,StringComparison.Ordinal)))return "replied";
+      if(action=="check")return items.Contains(prompt)?"received":"waiting";
+      var candidates=items.Where(t=>t.StartsWith(prompt+" ",StringComparison.Ordinal)).ToArray();
+      if(candidates.Length==0)return "waiting";
+      if(candidates.Length!=1||candidates[0].Length>prompt.Length+501)return "ambiguous";
+      return "question:"+candidates[0].Substring(prompt.Length+1);
+    }
+    if(action!="reply")throw new Exception("FOREGROUND_INVALID_TEST");
+    if(!String.IsNullOrEmpty(question)){
+      if(question.Length>500||String.IsNullOrWhiteSpace(answer)||answer.Length>600)return "invalid";
+      prompt+=" "+question;
+      reply=assistant+answer;
+    }
+    if(HelperContains(root,reply)||!HelperContains(root,prompt))return "stale";
+    EmptyInput(root,HelperName);
+    var value=reply;
+    var before=GetForegroundWindow();
+    if(!ActivateWindow(handle))throw new Exception("FOREGROUND_FOCUS_REQUIRED");
+    try{
+      root=AutomationElement.FromHandle(handle);
+      if(HelperContains(root,reply)||!HelperContains(root,prompt))return "stale";
+      SubmitText(root,HelperName,value);
+      for(int i=0;i<24;i++){
+        Thread.Sleep(150);
+        if(HelperContains(root,value))return "observed";
+      }
+      return "unknown";
+    }finally{
+      if(before!=IntPtr.Zero && before!=handle && GetForegroundWindow()==handle)SetForegroundWindow(before);
+    }
+  }
+  // Local UI echo is not a server receipt. Only test an already open chat.
+  public static bool HelperTest(string exe) {
+    const string name="文件传输助手";
+    var root=Window(exe);
+    var handle=new IntPtr(root.Current.NativeWindowHandle);
+    EmptyInput(root,name);
+    if(!ActivateWindow(handle))throw new Exception("FOREGROUND_FOCUS_REQUIRED");
+    root=AutomationElement.FromHandle(handle);
+    EmptyInput(root,name);
+    if(!NamedList(root,"消息"))throw new Exception("FOREGROUND_MESSAGES_UNAVAILABLE");
+    var text="WeChatGirl 前台自检 "+Guid.NewGuid().ToString("N").Substring(0,8);
+    SubmitText(root,name,text);
+    for(int i=0;i<30;i++) {
+      Thread.Sleep(150);
+      var field=Find(root,"chat_input_field");
+      if(field==null||!Target(root,field,name))break;
+      var list=root.FindFirst(TreeScope.Descendants,new AndCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.List),
+        new PropertyCondition(AutomationElement.NameProperty,"消息")));
+      if(list!=null && Controls(list).Any(e=>e.Current.ControlType==ControlType.ListItem &&
+          Visible(e) && (e.Current.Name??"").Contains(text)))return true;
+    }
+    return false;
+  }
   public static bool Send(string exe,string name,string text) {
-    var root=OpenChat(exe,name);var handle=new IntPtr(root.Current.NativeWindowHandle);var input=EmptyInput(root,name);
+    return SubmitText(OpenChat(exe,name),name,text);
+  }
+  static bool SubmitText(AutomationElement root,string name,string text) {
+    var handle=new IntPtr(root.Current.NativeWindowHandle);var input=EmptyInput(root,name);
     input.SetFocus();Fill(input,text);
     try {
-      if(input.Current.Name!=name||GetForegroundWindow()!=handle||!input.Current.HasKeyboardFocus)throw new Exception("FOREGROUND_FOCUS_CHANGED");
+      if(!Target(root,input,name)||GetForegroundWindow()!=handle||!input.Current.HasKeyboardFocus)throw new Exception("FOREGROUND_FOCUS_CHANGED");
       if(ReadInput(input)!=text)throw new Exception("FOREGROUND_DRAFT_MISMATCH");
       var button=SendButton(root);
-      if(input.Current.Name!=name||ReadInput(input)!=text||!ClickInWindow(button,handle,true))throw new Exception("FOREGROUND_SEND_BUTTON_UNAVAILABLE");
+      if(!Target(root,input,name)||ReadInput(input)!=text||!ClickInWindow(button,handle,true))throw new Exception("FOREGROUND_SEND_BUTTON_UNAVAILABLE");
     } catch {
       // Remove only the text we staged, and only while the same input is still focused.
       if(!Attempted)try {
-        if(GetForegroundWindow()==handle&&input.Current.HasKeyboardFocus&&input.Current.Name==name&&ReadInput(input)==text)Fill(input,"");
+        if(GetForegroundWindow()==handle&&input.Current.HasKeyboardFocus&&Target(root,input,name)&&ReadInput(input)==text)Fill(input,"");
       }catch{}
       throw;
     }
@@ -182,10 +285,10 @@ public static class WhaleForeground {
     try {
       Clipboard.SetFileDropList(drop);
       uint stagedClipboard=GetClipboardSequenceNumber();
-      if(GetForegroundWindow()!=handle||!input.Current.HasKeyboardFocus||input.Current.Name!=name||ReadInput(input)!="")throw new Exception("FOREGROUND_TARGET_CHANGED");
+      if(GetForegroundWindow()!=handle||!input.Current.HasKeyboardFocus||!Target(root,input,name)||ReadInput(input)!="")throw new Exception("FOREGROUND_TARGET_CHANGED");
       SendKeys.SendWait("^v");
       for(int attempt=0;attempt<25;attempt++){
-        if(GetForegroundWindow()!=handle||input.Current.Name!=name)throw new Exception("FOREGROUND_TARGET_CHANGED");
+        if(GetForegroundWindow()!=handle||!Target(root,input,name))throw new Exception("FOREGROUND_TARGET_CHANGED");
         if(GetClipboardSequenceNumber()!=stagedClipboard)throw new Exception("FOREGROUND_CLIPBOARD_CHANGED");
         // Qt 4.1.15.13 exposes a pasted file as one inline object, without its filename.
         // The input was empty before the single-file clipboard paste.
@@ -279,7 +382,7 @@ public static class WhaleForeground {
     for(int attempt=0;attempt<8;attempt++){
       root=AutomationElement.FromHandle(handle);
       var input=Find(root,"chat_input_field");
-      if(input==null||input.Current.Name!=name||GetForegroundWindow()!=handle)throw new Exception("FOREGROUND_TARGET_CHANGED");
+      if(input==null||!Target(root,input,name)||GetForegroundWindow()!=handle)throw new Exception("FOREGROUND_TARGET_CHANGED");
       var list=Find(root,"chat_message_list");
       var rows=(list==null?new AutomationElement[0]:Controls(list)).Where(e=>Visible(e)&&e.Current.AutomationId.EndsWith(".chat_bubble_item_view",StringComparison.Ordinal))
         .OrderBy(e=>e.Current.BoundingRectangle.Top).Select(e=>new {Element=e,Label=VideoLabel.Match(e.Current.Name??"")}).ToArray();
@@ -294,7 +397,7 @@ public static class WhaleForeground {
       if(matches.Length==1){
         var match=matches[0];
         if(previousClicks>0&&!match.Label.Groups["download"].Success)throw new Exception("FOREGROUND_VIDEO_DOWNLOAD_LABEL_GONE");
-        if(input.Current.Name!=name||!ClickVideoThumbnail(match.Element,list,handle,previousClicks))throw new Exception("FOREGROUND_VIDEO_TARGET_UNCLICKABLE");
+        if(!Target(root,input,name)||!ClickVideoThumbnail(match.Element,list,handle,previousClicks))throw new Exception("FOREGROUND_VIDEO_TARGET_UNCLICKABLE");
         return true;
       }
       if(matches.Length>1)break;
@@ -332,9 +435,9 @@ public static class WhaleForeground {
     if(menuHit==null||menuHit.Current.ProcessId!=root.Current.ProcessId||!SetCursorPos(menuPoint.X,menuPoint.Y))throw new Exception("FOREGROUND_QUOTE_MENU_UNAVAILABLE");
     mouse_event(2,0,0,0,UIntPtr.Zero);mouse_event(4,0,0,0,UIntPtr.Zero);
     for(int i=0;i<15&&!HasQuote(root,original);i++)Thread.Sleep(70);
-    if(GetForegroundWindow()!=handle||input.Current.Name!=name||!HasQuote(root,original)||ReadInput(input)!="")throw new Exception("FOREGROUND_QUOTE_PREVIEW_MISMATCH");
+    if(GetForegroundWindow()!=handle||!Target(root,input,name)||!HasQuote(root,original)||ReadInput(input)!="")throw new Exception("FOREGROUND_QUOTE_PREVIEW_MISMATCH");
     input.SetFocus();Fill(input,text);
-    if(GetForegroundWindow()!=handle||input.Current.Name!=name||ReadInput(input)!=text||!HasQuote(root,original))throw new Exception("FOREGROUND_QUOTE_PREVIEW_MISMATCH");
+    if(GetForegroundWindow()!=handle||!Target(root,input,name)||ReadInput(input)!=text||!HasQuote(root,original))throw new Exception("FOREGROUND_QUOTE_PREVIEW_MISMATCH");
     if(!ClickInWindow(SendButton(root),handle,true)){
       if(!input.Current.HasKeyboardFocus)throw new Exception("FOREGROUND_FOCUS_CHANGED");
       Attempted=true;SendKeys.SendWait("{ENTER}");

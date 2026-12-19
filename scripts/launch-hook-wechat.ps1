@@ -5,23 +5,22 @@ $root = Split-Path -Parent $PSScriptRoot
 if ($LASTEXITCODE -ne 0) { throw 'Project configuration invalid.' }
 $config = Get-Content -LiteralPath (Join-Path $root 'config\wechatagent.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if ($config.runtime.sender -ne 'wechat-hook') { throw 'Set runtime.sender to wechat-hook first.' }
-$exe = if ([IO.Path]::IsPathRooted($config.hook.wechatExecutable)) { [IO.Path]::GetFullPath($config.hook.wechatExecutable) } else { [IO.Path]::GetFullPath((Join-Path $root $config.hook.wechatExecutable)) }
-if (-not (Test-Path -LiteralPath $exe)) { throw 'Matching WeChat client missing. Follow docs/WECHAT_HOOK.md to download and extract it.' }
-if ((Get-Item -LiteralPath $exe).VersionInfo.FileVersion -ne $config.hook.expectedVersion) { throw 'Client version mismatch; Hook not installed.' }
+. (Join-Path $PSScriptRoot 'wechat-version-check.ps1')
+$exe = Get-MatchingWeChatExecutable $root $config.hook.wechatExecutable $config.hook.expectedVersion
 $signature = Get-AuthenticodeSignature -LiteralPath $exe
 if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Tencent') { throw 'WeChat executable signature check failed.' }
 . (Join-Path $PSScriptRoot 'hook-client-health.ps1')
 
 function Start-MatchingWeChat {
 if (-not $PrepareOnly) { Test-HookClientUpdate $exe }
-if ($config.hook.expectedVersion -eq '4.1.15.13') {
-    $loaderScript = Join-Path $PSScriptRoot 'load-hook-current.ps1'
+if ($config.hook.expectedVersion -in @('4.1.15.13','4.2.0.12')) {
+    $loaderScript = Join-Path $PSScriptRoot $(if($config.hook.expectedVersion -eq '4.2.0.12'){'load-hook-42012.ps1'}else{'load-hook-current.ps1'})
     & $loaderScript -Executable $exe -BaseUrl $config.hook.baseUrl -PrepareOnly
     if ($PrepareOnly) { return }
     if($exe.StartsWith((Join-Path $root 'state\hook')+'\',[StringComparison]::OrdinalIgnoreCase)){
         & (Join-Path $PSScriptRoot 'pin-hook-client.ps1')
     }
-    Open-HookClient $exe $config.hook.baseUrl
+    Open-HookClient $exe $config.hook.baseUrl -ExpectedVersion $config.hook.expectedVersion
     & $loaderScript -Executable $exe -BaseUrl $config.hook.baseUrl
     return
 }

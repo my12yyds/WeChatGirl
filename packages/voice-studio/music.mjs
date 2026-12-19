@@ -10,7 +10,7 @@ import {mediaLink,songLink,createPublicMedia} from '../public-media/index.mjs';
 
 import {createMusicAccounts} from '../public-media/music-accounts.mjs';
 import {MusicPreferences} from './music-preferences.mjs';
-import {DEFAULT_MUSIC_ORDER,externalMediaHost,externalMusicDetail,searchExternalMusic,validTrackId} from '../public-media/music-catalog.mjs';
+import {DEFAULT_MUSIC_ORDER,externalMediaHost,externalMusicDetail,resolveQqSongLink,searchExternalMusic,validTrackId} from '../public-media/music-catalog.mjs';
 
 const digest=value=>crypto.createHash('sha256').update(value).digest('hex');
 export const songName=value=>String(value??'').normalize('NFKC').toLowerCase().replace(/[\s·•《》「」“”"'，,。.!！?？-]/g,'');
@@ -57,29 +57,40 @@ export async function findSong(title,artist='',{fetcher=fetch,signal,neteaseClie
   const found=JSON.parse((await musicFetch('https://music.163.com/api/song/detail?ids='+encodeURIComponent('['+ids.join(',')+']'),{fetcher,signal})).toString('utf8'));
   if(found.code!==200)throw voiceError('SONG_SEARCH_UNAVAILABLE');return playableSong(chooseSong(found.songs??[],title,artist),{fetcher,signal,neteaseClient});
 }
-export async function findOrderedSong(order,title,artist,{fetcher,signal,neteaseClient,accounts,find=findSong,search=searchExternalMusic,detail=externalMusicDetail}={}){
+function sourceFailure(error,fallback){
+  return typeof error?.code==='string'&&/^(?:SONG|NETEASE|MUSIC_ACCOUNT)_[A-Z0-9_]+$/.test(error.code)?error:voiceError(fallback);
+}
+export async function findOrderedSong(order,title,artist,{fetcher,signal,neteaseClient,accounts,find=findSong,search=searchExternalMusic,detail=externalMusicDetail,accept=track=>track}={}){
   let failure;
   const query=[title,artist].filter(Boolean).join(' ').slice(0,100);
+  const remember=error=>{
+    const diagnosed=sourceFailure(error,'SONG_SEARCH_UNAVAILABLE');
+    if(!failure||['SONG_EXACT_MATCH_NOT_FOUND','SONG_SEARCH_UNAVAILABLE','NETEASE_CONNECTION_FAILED'].includes(failure.code))failure=diagnosed;
+  };
   for(const platform of order){
     signal?.throwIfAborted();
-    const options={fetcher,neteaseClient,accounts,signal:AbortSignal.any([AbortSignal.timeout(8500),...(signal?[signal]:[])])};
+    const options={fetcher,neteaseClient,accounts,signal:AbortSignal.any([AbortSignal.timeout(12000),...(signal?[signal]:[])])};
     try{
-      if(platform==='netease')return await find(title,artist,options);
+      if(platform==='netease')return await accept(await find(title,artist,options));
       const songs=await search(platform,query,15,options);
-      const match=songs.find(item=>songName(item.title)===songName(title)&&(!artist||item.artists.some(name=>artistName(name)===artistName(artist))));
-      if(!match)throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
-      const track=await detail(platform,match.id,{...options,audio:true});
-      if(songName(track.title)!==songName(match.title)||artist&&!track.artists.some(name=>artistName(name)===artistName(artist)))throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
-      return track;
-    }catch(error){
-      if(signal?.aborted)throw error;
-      if(!failure||['SONG_EXACT_MATCH_NOT_FOUND','SONG_SEARCH_UNAVAILABLE'].includes(failure.code))failure=error.code?.startsWith('SONG_')?error:voiceError('SONG_SEARCH_UNAVAILABLE');
-    }
+      const matches=songs.filter(item=>songName(item.title)===songName(title)&&(!artist||item.artists.some(name=>artistName(name)===artistName(artist)))).slice(0,3);
+      if(!matches.length)throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
+      for(const match of matches){
+        try{
+          const track=await detail(platform,match.id,{...options,audio:true});
+          if(songName(track.title)!==songName(match.title)||artist&&!track.artists.some(name=>artistName(name)===artistName(artist)))throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
+          return await accept(track);
+        }catch(error){signal?.throwIfAborted();remember(error);}
+      }
+    }catch(error){signal?.throwIfAborted();remember(error);}
   }
   throw failure??voiceError('SONG_EXACT_MATCH_NOT_FOUND');
 }
 export async function trackForLink(link,{findById=songById,...options}={}){
-  return link.platform==='netease'?findById(link.id,options):externalMusicDetail(link.platform,link.id,{...options,audio:true});
+  try{
+    if(link.platform==='qq'&&link.unresolved)link=await resolveQqSongLink(link,options);
+    return await (link.platform==='netease'?findById(link.id,options):externalMusicDetail(link.platform,link.id,{...options,audio:true,qqRow:link.qqRow}));
+  }catch(error){options.signal?.throwIfAborted();throw sourceFailure(error,'SONG_SEARCH_UNAVAILABLE');}
 }
 function verifiedPrepared(folder,link){
   try{const file=path.join(folder,'song.json');if(fs.lstatSync(folder).isSymbolicLink()||fs.lstatSync(file).isSymbolicLink()||fs.statSync(file).size>65536)return null;
@@ -107,7 +118,12 @@ export function runMusicTool(executable,args,{cwd,signal,timeoutMs=480000,onProg
   });
 }
 export async function prepareSong(root,request,{fetcher=fetch,signal,find=findSong,findById=songById,run=runMusicTool,onProgress=()=>{}}={}){
-  const link=request.sourceUrl?songLink(request.sourceUrl):null;
+  let link=request.sourceUrl?songLink(request.sourceUrl):null;
+  if(link?.platform==='qq'&&link.unresolved){
+    onProgress('source');
+    try{link=await resolveQqSongLink(link,{fetcher,signal});}
+    catch(error){signal?.throwIfAborted();throw sourceFailure(error,'SONG_QQ_SHARE_UNAVAILABLE');}
+  }
   const playback=songPlayback(request.playbackMode);
   const order=new MusicPreferences(root).snapshot().order;
   const orderKey=DEFAULT_MUSIC_ORDER.every((name,i)=>order[i]===name)?'':order.join(',')+':';
@@ -116,20 +132,38 @@ export async function prepareSong(root,request,{fetcher=fetch,signal,find=findSo
   // Reuse only locally retained public stems with exact platform ID and hashes.
   if(link){const base=directory(root,'state/voice/music-cache');for(const name of fs.readdirSync(base).filter(name=>/^[a-f0-9]{64}$/.test(name)).slice(0,128)){const old=verifiedPrepared(path.join(base,name),link);if(old&&old.playbackMode===playback.mode)return old;}}
   onProgress('source');const neteaseClient=createNeteaseClient(root,{fetcher:fetcher===fetch?undefined:fetcher});const accounts=createMusicAccounts(root);
-  const track=link?await trackForLink(link,{fetcher,signal,neteaseClient,accounts,findById}):await findOrderedSong(order,request.title,request.artist??'',{fetcher,signal,neteaseClient,accounts,find});
-  const platform=track.platform??'netease';
-  if(link&&track.id!==link.id)throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
-  if(playback.mode==='full'&&(!Number.isFinite(track.durationSeconds)||track.durationSeconds<=0||track.durationSeconds>playback.maxSeconds))throw voiceError('SONG_FULL_DURATION_UNSUPPORTED');
-  onProgress('download');const audio=await musicFetch(track.url,{fetcher,signal,media:true,platform,maxBytes:140*1024*1024});
-  if(platform!=='netease'&&(!Number.isSafeInteger(track.expectedBytes)||track.expectedBytes!==audio.length))throw voiceError('SONG_SOURCE_INCOMPLETE');
-  const source=path.join(folder,'source.audio');fs.writeFileSync(source,audio,{mode:0o600});
-  const startSeconds=playback.mode==='full'?0:track.durationSeconds>120?30:0,clip=path.join(folder,'clip.wav');
-  await run(path.join(root,'state/voice/tools/ffmpeg.exe'),['-hide_banner','-loglevel','error','-nostdin','-y','-ss',String(startSeconds),'-i',source,'-t',String(playback.maxSeconds),'-ar','44100','-ac','2','-c:a','pcm_s16le',clip],{signal,timeoutMs:60000});
-  if(platform!=='netease'){
-    // FFmpeg outputs stereo signed 16-bit PCM at 44100 Hz. Reject unexpectedly short streams before conversion.
-    const expected=Math.min(playback.maxSeconds,track.durationSeconds-startSeconds);
-    if(fs.statSync(clip).size<Math.max(1,expected-2)*44100*4)throw voiceError('SONG_TRIAL_ONLY');
+  const source=path.join(folder,'source.audio'),clip=path.join(folder,'clip.wav');
+  async function prepareClip(track){
+    const platform=track.platform??'netease';
+    if(link&&track.id!==link.id)throw voiceError('SONG_EXACT_MATCH_NOT_FOUND');
+    if(playback.mode==='full'&&(!Number.isFinite(track.durationSeconds)||track.durationSeconds<=0||track.durationSeconds>playback.maxSeconds))throw voiceError('SONG_FULL_DURATION_UNSUPPORTED');
+    const startSeconds=playback.mode==='full'?0:track.durationSeconds>120?30:0;
+    let lastError;
+    for(const stream of [track,...(track.audioAlternatives??[]).slice(0,3)]){
+      signal?.throwIfAborted();
+      try{
+        onProgress('download');
+        const audio=await musicFetch(stream.url,{fetcher,signal,media:true,platform,maxBytes:140*1024*1024});
+        if(platform!=='netease'&&(!Number.isSafeInteger(stream.expectedBytes)||stream.expectedBytes!==audio.length))throw voiceError('SONG_SOURCE_INCOMPLETE');
+        fs.writeFileSync(source,audio,{mode:0o600});
+        await run(path.join(root,'state/voice/tools/ffmpeg.exe'),['-hide_banner','-loglevel','error','-nostdin','-y','-ss',String(startSeconds),'-i',source,'-t',String(playback.maxSeconds),'-ar','44100','-ac','2','-c:a','pcm_s16le',clip],{signal,timeoutMs:60000});
+        if(platform!=='netease'){
+          // FFmpeg writes 44.1 kHz stereo signed PCM. Reject streams shorter than the requested clip.
+          const expected=Math.min(playback.maxSeconds,track.durationSeconds-startSeconds);
+          if(fs.statSync(clip).size<Math.max(1,expected-2)*44100*4)throw voiceError('SONG_TRIAL_ONLY');
+        }
+        return {track,platform,startSeconds};
+      }catch(error){
+        signal?.throwIfAborted();
+        lastError=sourceFailure(error,'SONG_SOURCE_UNAVAILABLE');
+        if(['SONG_SOURCE_UNSAFE','SONG_SOURCE_TOO_LARGE'].includes(lastError.code))break;
+      }
+    }
+    throw lastError;
   }
+  const options={fetcher,signal,neteaseClient,accounts,find,findById};
+  const {track,platform,startSeconds}=link?await prepareClip(await trackForLink(link,options)):
+    await findOrderedSong(order,request.title,request.artist??'',{...options,accept:prepareClip});
   const python=path.join(root,'state/voice/engines/music/venv/Scripts/python.exe');
   if(!fs.existsSync(python))throw voiceError('SONG_SEPARATOR_NOT_INSTALLED');
   onProgress('separate');await run(python,['-B',path.join(root,'scripts/separate-song.py'),'--input',clip,'--output',folder,'--models',directory(root,'state/voice/engines/music/models')],{signal,onProgress});

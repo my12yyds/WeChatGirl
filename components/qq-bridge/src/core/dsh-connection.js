@@ -1,20 +1,34 @@
 // A reconnect boundary acknowledges old inputs without deleting their history.
+import {setTimeout as delay} from 'node:timers/promises';
+
 export class DshConnectionGuard {
-  constructor({buffer,probe,now=Date.now,log=()=>{},pollMs=2000}) {
-    Object.assign(this,{buffer,probe,now,log,pollMs});
+  constructor({buffer,probe,now=Date.now,log=()=>{},pollMs=2000,retryDelayMs=500}) {
+    Object.assign(this,{buffer,probe,now,log,pollMs,retryDelayMs});
     this.saved=buffer.dshConnection;this.ready=false;this.initialized=false;this.epoch=this.saved?.epoch??0;
     this.cutoff=this.saved?.cutoff??0;this.instanceId=this.saved?.instanceId??'';this.lastCheck=-Infinity;this.stopped=false;
   }
   current(epoch){return !this.stopped&&this.ready&&epoch===this.epoch;}
   skips(message){return !this.ready||Number(message.timestamp)*1000<this.cutoff;}
   metadata(){return this.instanceId&&this.instanceId!=='legacy'?{dshInstanceId:this.instanceId}:{};}
+  async readHealth(){
+    try{return await this.probe();}catch{return {ready:false,transient:true};}
+  }
   async check({force=false}={}) {
     if(this.stopped)return false;
     if(this.checking)return this.checking;
     if(!force&&this.now()-this.lastCheck<500)return this.ready;
     const requestedAt=this.now();
     this.checking=(async()=>{
-      let health;try{health=await this.probe();}catch{health={ready:false};}
+      let health=await this.readHealth();
+      // Share the confirmation with callers so an uncertain probe cannot cancel an admitted turn.
+      if(!this.stopped&&this.ready&&health?.transient===true){
+        await delay(this.retryDelayMs);
+        if(this.stopped)return false;
+        health=await this.readHealth();
+        if(health?.ready===true&&(health.instanceId||'legacy')===this.instanceId){
+          this.log('[DSH] transient_health_recovered');
+        }
+      }
       if(this.stopped)return false;
       const previous=this.initialized?this.buffer.dshConnection:this.saved;
       const online=health?.ready===true,id=online?(health.instanceId||'legacy'):(previous?.instanceId??'');

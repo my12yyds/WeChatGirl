@@ -189,6 +189,11 @@ $config = Get-Content (Join-Path $root 'config\wechatagent.json') -Raw -Encoding
 $hookSender = $config.runtime.sender -eq 'wechat-hook'
 if ($Action -eq 'prepare') { exit 0 }
 if ($Action -eq 'status') { Show-Status $config; exit 0 }
+if ($hookSender) {
+    . (Join-Path $PSScriptRoot 'wechat-version-check.ps1')
+    $wechatExe = Get-MatchingWeChatExecutable $root $config.hook.wechatExecutable $config.hook.expectedVersion
+    Assert-RunningWeChatVersion $wechatExe $config.hook.expectedVersion
+}
 if ($Action -eq 'restart') { Stop-Services }
 $python = (Get-Command $config.runtime.python -ErrorAction Stop).Source
 $weflowRoot = Join-Path $root 'components\WeFlowComplete'

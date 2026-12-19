@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import {createRequire} from 'node:module';
 import {RUNTIME_COMPONENTS,peExports,verifyReaderKey,verifyPackagedComponents} from './runtime-components.mjs';
 import {configuration,updatePlugin} from '../packages/plugin-api/catalog.mjs';
+import {unpackZip} from '../packages/plugin-api/zip.mjs';
 const {bootstrapDeployment}=createRequire(import.meta.url)('../desktop/deployment.cjs');
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'wechatgirl-native-component-'));t.after(()=>{assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep));fs.rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:50});});return root;}
@@ -65,7 +66,7 @@ test('4.1.15.13 first deployment installs the matching client and verified sende
 test('packaged group mute is enabled on fresh installs and upgrades while explicit settings survive',async t=>{
  const root=fixture(t),resources=path.join(root,'resources'),project=path.join(resources,'project');
  const files=['config/wechatagent.example.json','packages/plugin-api/bundled.mjs','packages/plugin-api/catalog.mjs','packages/plugin-api/installer.mjs','packages/plugin-api/zip.mjs',
-   'packages/plugin-api/contract.mjs','packages/plugin-api/settings-protection.mjs','packages/extension-runtime/catalog.mjs','packages/netease/credential.ps1','optional-extensions/packages/group-mute-1.1.0.zip'];
+   'packages/plugin-api/contract.mjs','packages/plugin-api/settings-protection.mjs','packages/extension-runtime/catalog.mjs','packages/netease/credential.ps1','optional-extensions/packages/group-mute-1.1.1.zip'];
  const projectConfig={runtime:{},wechat:{whitelist:{private:[],groups:['123']}}};
  write(path.join(project,files[0]),JSON.stringify(projectConfig));
  for(const file of files.slice(1))write(path.join(project,file),fs.readFileSync(path.resolve(file)));
@@ -87,5 +88,18 @@ test('packaged group mute is enabled on fresh installs and upgrades while explic
    const retained=configuration(workspace).config.plugins['group-mute'];
    assert.equal(retained.enabled,false);
    assert.equal(retained.settings.defaultMinutes,5);
+   for(const version of ['1.0.0','1.1.0']){
+     const plugin=path.join(workspace,'plugins/group-mute');
+     for(const file of unpackZip(fs.readFileSync(path.resolve('optional-extensions/packages/group-mute-'+version+'.zip'))))write(path.join(plugin,file.name),file.data);
+     if(version==='1.1.0')write(path.join(plugin,'README.md'),'custom documentation');
+     await bootstrapDeployment(resources,home);
+     assert.equal(JSON.parse(fs.readFileSync(path.join(plugin,'plugin.json'))).version,'1.1.1');
+     const settings=configuration(workspace).config.plugins['group-mute'];
+     assert.equal(settings.enabled,false);assert.equal(settings.settings.defaultMinutes,5);assert.deepEqual(settings.chats,['wechat:group:123']);
+     if(version==='1.1.0')assert.equal(fs.readFileSync(path.join(plugin,'README.md'),'utf8'),'custom documentation');
+   }
+   const entry=path.join(workspace,'plugins/group-mute/index.mjs');
+   const modified=fs.readFileSync(entry,'utf8')+'\n// user customization\n';fs.writeFileSync(entry,modified);
+   await bootstrapDeployment(resources,home);assert.equal(fs.readFileSync(entry,'utf8'),modified);
  }
 });

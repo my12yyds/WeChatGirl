@@ -1,9 +1,28 @@
 import fs from 'node:fs';import path from 'node:path';import crypto from 'node:crypto';
 import {SavedSongs} from './saved-songs.mjs';import {VoiceJobs,VOICE_TERMINAL} from './jobs.mjs';
 import {MusicPreferences} from './music-preferences.mjs';import {directory} from '../plugin-api/catalog.mjs';
+import {pcmToWav} from './singing.mjs';
 const fault=(message,status=400)=>Object.assign(Error(message),{status});
 export class MusicLibrary{
  constructor(root){this.root=path.resolve(root);this.saved=new SavedSongs(root);}
+ exportWav(id){
+  if(typeof id!=='string'||!/^[a-f0-9]{64}$/.test(id))throw fault('请选择有效的曲库成品。');
+  const account=this.saved.account(),folder=this.saved.folder();
+  const parts=this.groups().find(rows=>rows[0].id===id);
+  if(!parts||parts.some(part=>part.account!==account)||parts.length>11)throw fault('未找到完整的翻唱成品，请刷新曲库。',404);
+  const chunks=parts.map(part=>{
+   const file=path.join(folder,part.id+'.wav');
+   const invalid=()=>fault('这首成品的 WAV 文件缺失或校验失败。',409);
+   if(!fs.existsSync(file))throw invalid();
+   const stat=fs.lstatSync(file);
+   if(!stat.isFile()||stat.size<1004||stat.size>60*48000+44||stat.size%2)throw invalid();
+   const audio=fs.readFileSync(file);
+   if(audio.length!==stat.size||crypto.createHash('sha256').update(audio).digest('hex')!==part.wavSha256)throw invalid();
+   return audio.subarray(44);
+  });
+  if(this.saved.account()!==account)throw fault('微信账号已变化，请刷新曲库。',409);
+  return pcmToWav(Buffer.concat(chunks));
+ }
  groups(){const all=this.saved.entries(),groups=new Map();for(const m of all){const key=m.playbackMode==='full'&&m.seriesId?m.signature+':'+m.sourceUrl+':'+m.seriesId:m.id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(m);}return [...groups.values()].filter(rows=>{if(rows[0].playbackMode==='full'&&(rows.length!==rows[0].segmentCount||rows.some(m=>m.segmentCount!==rows.length)||rows.slice().sort((a,b)=>a.segmentIndex-b.segmentIndex).some((m,i)=>m.segmentIndex!==i)))return false;try{rows.forEach(m=>this.saved.audio(m));return true;}catch{return false;}}).map(rows=>rows.sort((a,b)=>a.segmentIndex-b.segmentIndex));}
  protected(){const account=this.saved.account();return new VoiceJobs(this.root).list().filter(j=>j.accountScope===account&&!VOICE_TERMINAL.has(j.state));}
  busy(rows,jobs){return jobs.some(j=>rows.some(m=>j.savedSongId===m.id||j.segmentProofs?.some(p=>p.savedSongId===m.id)||j.request?.kind==='song'&&['queued','generating'].includes(j.state)&&(j.request.sourceUrl===m.sourceUrl||j.request.title===m.title)));}

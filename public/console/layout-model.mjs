@@ -8,7 +8,7 @@ export function consoleRoute(hash=''){
  if(aliases[page])return {...aliases[page]};
  if(page==='setup')return {page:'setup',...(['wechat','dsh','model','start','chats','features','sending'].includes(section)?{section}:{})};
  if(page==='memory'&&section==='constellation')return {page:'constellation'};
- if(page==='memory')return {page,section:['members','summaries','notebook','people','diagnostics','evaluation'].includes(section)?section:'people'};
+ if(page==='memory')return {page,section:['members','summaries','notebook','people','diagnostics','evaluation','transfer'].includes(section)?section:'people'};
  if(page==='settings')return {page,section:Object.hasOwn(SETTINGS_SECTIONS,section)?section:'chat'};
  if(page==='stickers')return {page,section:Object.hasOwn(STICKER_SECTIONS,section)?section:'library'};
  if(page==='extensions')return {page,section:Object.hasOwn(CAPABILITY_SECTIONS,section)?section:'catalog'};

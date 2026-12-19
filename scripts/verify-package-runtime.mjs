@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import {verifyHook42012} from '../desktop/hook-resources.cjs';
 import {verifyPackagedComponents} from './runtime-components.mjs';
 
 const payload=fs.realpathSync(process.argv[2]);
 const project=path.join(payload,'app/resources/project');
 verifyPackagedComponents(project);
+const deployment=JSON.parse(fs.readFileSync(path.join(project,'deployment.json'),'utf8').replace(/^\uFEFF/,''));
+if(deployment.wechatVersion==='4.2.0.12')verifyHook42012(path.join(payload,'app/resources/vendor/hook-42012'));
 const node=path.join(payload,'app/resources/runtime/node.exe');
 const entry=pathToFileURL(path.join(project,'scripts/console-server.mjs')).href;
 const bridge=pathToFileURL(path.join(project,'packages/dsh-social-bridge-plugin/package.json')).href;

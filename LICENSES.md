@@ -1,5 +1,9 @@
 ﻿# 许可证与来源（源码发布副本）
 
+## 微信 4.2.0.12 发送组件
+
+4.2 原生源文件、构建/加载脚本与专项回归取自 [sourcepro5/WeChatAgent](https://github.com/sourcepro5/WeChatAgent/tree/5e212cf00a7e8f2ec93f3dae94e3277e81db9637)，MIT。原版权和许可文本保留在根目录 LICENSE。发行二进制复用 v0.4.6.1 的已验收组件，安装器与资源哈希见 `packaging/windows/hook-42012.json`；不沿用验收标记为重新编译的不同 DLL 背书。本项目适配现有语音队列、GIF 准备、版本检测、部署及精简打包。
+
 ## 微信 4.1.15.13 发送组件
 
 `scripts/native-hook/text_4_1_15_13.cpp`、`text_loader.cpp` 及启动等待逻辑取自 [sourcepro5/WeChatAgent](https://github.com/sourcepro5/WeChatAgent/tree/38c1060ce500a294d69a4a2f9e07ca1b63a08b06) 的 MIT 源码。版本选择、签名校验和账号核对由 WeChatGirl 集成。
@@ -48,3 +52,5 @@ Weather forecasts are fetched from [Open-Meteo](https://open-meteo.com/) and loc
 ### QQ 音乐与酷狗音乐登录参考
 
 QQ 音乐的官方窗口登录与播放请求参考 [Simple Music](https://github.com/Yyyangshenghao/simple-music/blob/master/docs/qq-music-api.md)。酷狗账号与音源权限行为参考 [KuGouMusicApi](https://github.com/MakcRe/KuGouMusicApi/blob/main/docs/README.md)，实际接入使用 [酷狗官网播放器](https://www.kugou.com/song/) 的网页请求。项目未打包或运行上述开源项目的代码。
+
+工具目录兼容处理（packages/dsh-social-bridge-plugin/plugin-catalog.mjs）同步自 [WeChatAgent 5e212cf](https://github.com/sourcepro5/WeChatAgent/blob/5e212cf00a7e8f2ec93f3dae94e3277e81db9637/packages/dsh-social-bridge-plugin/plugin-catalog.mjs)，沿用 MIT 许可，Copyright (c) 2026 Derpyu520 and qq-bridge / QSH contributors。

@@ -13,8 +13,9 @@ export function createMemoryUI({api,state,escapeHtml:esc,icon,renderPage,toast,n
   }
   async function page(){
     const request=++sequence,nextSection=state.memorySection??'people';if(section!==nextSection){section=nextSection;offset=0;selected='';query='';status=section==='people'?'active':'all';}
-    const tabs=`<nav class="workspace-tabs" aria-label="记忆分类">${[['people','人物与事实'],['members','群友记忆'],['summaries','压缩记忆'],['diagnostics','运行诊断'],['evaluation','长对话评测'],['notebook','鱼的记事本']].map(([id,name])=>`<a href="#memory/${id}" ${section===id?'aria-current="page"':''}>${name}</a>`).join('')}<a href="#constellation">打开记忆星图 ↗</a></nav>`;
+    const tabs=`<nav class="workspace-tabs" aria-label="记忆分类">${[['people','人物与事实'],['members','群友记忆'],['summaries','压缩记忆'],['diagnostics','运行诊断'],['evaluation','长对话评测'],['notebook','鱼的记事本'],['transfer','导出与迁移']].map(([id,name])=>`<a href="#memory/${id}" ${section===id?'aria-current="page"':''}>${name}</a>`).join('')}<a href="#constellation">打开记忆星图 ↗</a></nav>`;
     if(evaluationTimer){clearTimeout(evaluationTimer);evaluationTimer=null;}
+    if(section==='transfer')return tabs+await transferPage();
     if(section==='notebook')return tabs+await notebookPage();
     if(section==='people')return tabs+await peoplePage();
     if(section==='diagnostics')return tabs+await diagnosticPage();
@@ -41,7 +42,64 @@ export function createMemoryUI({api,state,escapeHtml:esc,icon,renderPage,toast,n
   }
   async function diagnosticPage(){try{const d=await api('/api/memory/diagnostics');return `<section class="card memory-page"><h2>运行版本与记忆诊断</h2><p class="notice">${esc(d.message)}</p><dl class="memory-diagnostics"><div><dt>本机磁盘代码指纹</dt><dd class="mono">${esc(d.hostFingerprint)}</dd></div><div><dt>DSH 连接</dt><dd>${d.dsh.connected?'已连接':'未连接'}</dd></div><div><dt>DSH 当前加载的记忆内核</dt><dd>${esc(d.dsh.kernel??'未报告新版内核')}</dd></div><div><dt>连接到当前数据目录</dt><dd>${d.dsh.workspaceMatches?'是':'尚未确认'}</dd></div><div><dt>真实模型评测接口</dt><dd>${d.dsh.modelEvaluationReady?'已加载':'需完整重开DSH'}</dd></div><div><dt>近期窗口</dt><dd>${d.history.recentMessages} 条 / ${d.history.recentChars} 字符</dd></div><div><dt>长时间未聊后缩减上下文</dt><dd>${d.history.coldWakeMinutes?d.history.coldWakeMinutes+' 分钟':'已关闭'}</dd></div></dl><p class="subtle">磁盘代码指纹不代表运行进程已重新加载。上下文占用百分比不等于记忆保存率；历史窗口之外仍可通过人物记忆、摘要和档案召回。</p><div class="section-stack space-top">${(d.sessions??[]).map(row=>`<article class="memory-fact"><strong>${esc(state.names.get(row.key)??row.key)}</strong><p class="subtle">${date(row.at)}</p><p>本轮近期原文 ${row.recentRecords??0} 条 / ${row.recentChars??0} 字符 · 人物召回 ${row.personNotes??0} 条 · 纠正覆盖 ${row.correctionCount??0} 条 · 摘要 ${row.checkpoint??"尚无"}</p></article>`).join("")||"<p class=subtle>新版内核完成一次聊天后，这里会显示本轮记忆诊断。</p>"}</div><button class="button" data-memory-refresh>重新检查</button></section>`;}catch(error){return `<section class="card" role="alert">${esc(error.message)}</section>`;}}
   async function evaluationPage(){try{overview=await api('/api/memory');evalData=await api('/api/memory/evaluation');const choices=(overview.chats??[]).map(chat=>`<option value="${esc(chat.key)}" ${selected===chat.key?'selected':''}>${esc(name(chat))}</option>`).join('');return `<section class="card memory-page"><h2>真实模型长对话评测</h2><p class="subtle">使用当前所选聊天的模型，处理固定的虚构人物与记忆场景。不会读取该聊天正文、不会向微信发送消息。一次最多调用模型 5 次，会使用模型额度；结果只代表这些测试场景。</p><form id="memory-evaluation-form" class="section-stack"><label class="field">使用哪个聊天的模型<select id="memory-evaluation-chat" required>${choices}</select></label><label class="field">模拟聊天长度<select id="memory-evaluation-turns"><option value="100">100 条干扰消息</option><option value="500">500 条干扰消息</option></select></label><label class="extension-option"><input id="memory-evaluation-confirm" type="checkbox" required>我同意本次使用所选模型额度</label><div class="actions"><button class="button primary" type="submit" ${evalData.state==='running'||!choices?'disabled':''}>开始评测</button>${evalData.state==='running'?'<button class="button" type="button" data-memory-eval-cancel>取消评测</button>':''}<button class="button" type="button" data-memory-refresh>刷新进度</button></div><p data-memory-eval-message role="status"></p></form><div class="memory-stat-strip space-top"><p><strong>${evalData.completed??0} / ${evalData.total??5}</strong> 已完成</p><span>${esc({idle:'尚未开始',running:'评测进行中',completed:'评测完成',cancelled:'已取消',failed:'未完成'}[evalData.state])}</span></div>${evalData.message?`<p role="status">${esc(evalData.message)}</p>`:''}${evalData.model?`<p class="subtle">实际模型：${esc(evalData.model.provider)} / ${esc(evalData.model.model)}</p>`:''}<div class="section-stack space-top">${(evalData.results??[]).map(row=>`<article class="memory-fact"><strong>召回 ${row.retrievalPassed===true?'通过':row.retrievalPassed===false?'未通过':'未报告'} · 回答 ${row.passed?'通过':'未通过'} · ${esc(row.name)}</strong><p>期望：${esc(row.expected??'不知道')} · 实际：${esc(row.actual??'不知道')}</p><small>${(row.elapsedMs/1000).toFixed(1)} 秒</small></article>`).join('')}</div></section>`;}catch(error){return `<section class="card" role="alert">${esc(error.message)}</section>`;}}
+  async function transferPage(){
+    overview=await api('/api/memory');
+    if(!overview.available)return '<section class="card"><h2>请先连接并验证微信账号</h2><p class="subtle">迁移需要确认导出和导入使用同一个微信账号。</p><a class="button" href="#settings/connections">前往连接设置</a></section>';
+    return `<div class="section-stack"><section class="card"><h2>导出人物记忆</h2>
+      <p class="subtle">导出人物事实、聊天中记录的事件、置顶和遗忘状态。只导出允许范围内的聊天。文件中包含个人记忆，请妥善保管。</p>
+      <label class="field">导出范围<select id="memory-transfer-chat"><option value="">所有允许的聊天</option>${overview.chats.map(chat=>`<option value="${esc(chat.key)}">${esc(name(chat))}</option>`).join('')}</select></label>
+      <button type="button" class="button" id="memory-transfer-export">下载记忆包</button>
+      <p class="subtle">群友互动标签、压缩摘要、原始聊天记录和登录凭据不在此记忆包内。</p></section>
+      <section class="card"><h2>导入并合并记忆</h2>
+      <p class="subtle">在新位置验证同一个微信账号，并允许对应聊天。先预览再导入。重复记录保留本机版本，遗忘状态会保留；导入记忆仅在对应聊天中使用。</p>
+      <label class="field">记忆包（JSON）<input id="memory-transfer-file" type="file" accept=".json,application/json"></label>
+      <div class="button-row"><button type="button" class="button" id="memory-transfer-preview">预览导入</button><button type="button" class="button primary" id="memory-transfer-apply" disabled>确认合并</button></div>
+      <p id="memory-transfer-status" role="status" aria-live="polite"></p></section></div>`;
+  }
+  function mountTransfer(){
+    const file=document.getElementById('memory-transfer-file'),message=document.getElementById('memory-transfer-status');
+    if(!file)return;
+    const preview=document.getElementById('memory-transfer-preview'),apply=document.getElementById('memory-transfer-apply');
+    const exportButton=document.getElementById('memory-transfer-export'),scope=overview.accountScope;
+    let pack,result,generation=0;
+    const invalidate=()=>{generation++;pack=result=null;apply.disabled=true;message.textContent='';};
+    const summary=value=>`新增 ${value.added} 条，保留遗忘状态 ${value.tombstones} 条，重复 ${value.duplicates} 条，聊天未授权 ${value.skippedChats} 条，身份无法确认 ${value.ambiguous} 条。`;
+    file.onchange=invalidate;
+    exportButton.onclick=async()=>{
+      exportButton.disabled=true;
+      try{
+        const blob=await api('/api/memory/transfer/export',{scope,chat:document.getElementById('memory-transfer-chat').value});
+        const url=URL.createObjectURL(new Blob([JSON.stringify(blob)],{type:'application/json'}));
+        const link=document.createElement('a');link.href=url;link.download='WeChatGirl-memory-'+new Date().toISOString().slice(0,10)+'.json';
+        link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+        toast('记忆包已下载。');
+      }catch(error){toast(error.message);}finally{exportButton.disabled=false;}
+    };
+    preview.onclick=async()=>{
+      invalidate();
+      const selected=file.files[0],attempt=generation;
+      if(!selected||selected.size>5*1024*1024){message.textContent='请选择不超过 5 MB 的记忆 JSON 文件。';return;}
+      preview.disabled=true;message.textContent='正在检查记忆包…';
+      try{
+        const candidate=JSON.parse((await selected.text()).replace(/^\uFEFF/,''));
+        const value=await api('/api/memory/transfer/preview',{scope,pack:candidate});
+        if(generation!==attempt)return;
+        result=value;pack=candidate;message.textContent=summary(value);apply.disabled=!(value.added||value.tombstones);
+      }catch(error){if(generation===attempt)message.textContent=error instanceof SyntaxError?'无法读取 JSON，请选择有效记忆包。':error.message;}
+      finally{preview.disabled=false;}
+    };
+    apply.onclick=async()=>{
+      if(!result)return;
+      apply.disabled=true;file.disabled=true;preview.disabled=true;
+      try{
+        const value=await api('/api/memory/transfer/apply',{scope,pack,revision:result.revision,confirmed:true});
+        invalidate();message.textContent='已完成合并。'+summary(value);
+      }catch(error){invalidate();message.textContent=error.message;}
+      finally{file.disabled=false;preview.disabled=false;}
+    };
+  }
   function mount(){
+    if(section==='transfer'){mountTransfer();return;}
     if(section==='people'){
       document.getElementById('people-memory-filter')?.addEventListener('submit',event=>{event.preventDefault();query=document.getElementById('people-memory-query').value;status=document.getElementById('people-memory-status').value;offset=0;void renderPage();});
       for(const form of document.querySelectorAll('[data-person-edit]'))form.onsubmit=async event=>{event.preventDefault();const note=editingNotes.get(form.dataset.personEdit),button=form.querySelector('button'),message=form.querySelector('[data-edit-message]');button.disabled=true;try{await api('/api/memory/people',{scope:peopleData.scope,id:note.id,revision:note.revision,action:'edit',text:form.querySelector('textarea').value});toast('事实已纠正，旧版本保留。');await renderPage();}catch(error){message.textContent=error.message;button.disabled=false;}};

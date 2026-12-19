@@ -16,7 +16,8 @@ export function hookAccountProblem(health,expectedAccount,expectedVersion='4.1.1
   const profile=hookProfile(expectedVersion);
   if(health.version!==expectedVersion||!profile)return 'HOOK_VERSION_MISMATCH';
   if(health.startupState!==undefined&&health.startupState!=='ready')return 'HOOK_INITIALIZATION_PENDING';
-  if(profile.id&&(health.profile!==profile.id||health.loaderInit!=='worker-path-v1'||health.nativeTextSend!==true))return 'HOOK_PROFILE_MISMATCH';
+  if(expectedVersion==='4.2.0.12'&&(health.profile!==profile.id||health.nativeTextSend!==true||health.nativeStickerSend!==true))return 'HOOK_INITIALIZATION_PENDING';
+  if(expectedVersion!=='4.2.0.12'&&profile.id&&(health.profile!==profile.id||health.loaderInit!=='worker-path-v1'||health.nativeTextSend!==true))return 'HOOK_PROFILE_MISMATCH';
   if(!Array.isArray(health.databaseAccounts)||health.databaseAccounts.some(account=>typeof account!=='string'||!account))return 'HOOK_ACCOUNT_METADATA_INVALID';
   if(!health.databaseAccounts.length)return 'HOOK_LOGIN_REQUIRED';
   if(health.databaseAccounts.length!==1)return 'HOOK_MULTIPLE_ACCOUNT_DATABASES';

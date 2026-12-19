@@ -20,8 +20,11 @@ function Get-HookCoreProcess([string]$Executable,[string]$Core) {
     }
 }
 
-function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,120)][int]$TimeoutSeconds=35) {
+function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,120)][int]$TimeoutSeconds=35,[string]$ExpectedVersion='') {
     $Executable=[IO.Path]::GetFullPath($Executable)
+    $actualVersion=[string](Get-Item -LiteralPath $Executable).VersionInfo.FileVersion
+    if(!$ExpectedVersion){$ExpectedVersion=$actualVersion}
+    if($ExpectedVersion -notin @('4.1.10.27','4.1.15.13','4.2.0.12') -or $actualVersion -ne $ExpectedVersion){throw 'HOOK_VERSION_MISMATCH'}
     $uri=[Uri]$BaseUrl
     if($uri.Scheme -ne 'http' -or $uri.Host -ne '127.0.0.1' -or $uri.UserInfo -or $uri.AbsolutePath -ne '/' -or $uri.Query -or $uri.Fragment -or $uri.Port -lt 1024 -or $uri.Port -gt 65535){throw 'HOOK_LOOPBACK_REQUIRED'}
     $clients=@(Get-CimInstance Win32_Process -Filter "Name='Weixin.exe' OR Name='WeChat.exe'" | Where-Object {$_.CommandLine -notmatch '--type=|--crashpad-handler'})
@@ -36,7 +39,7 @@ function Open-HookClient([string]$Executable,[string]$BaseUrl,[ValidateRange(0,1
     }
     $watch=[Diagnostics.Stopwatch]::StartNew()
     $nextDialogCheck=0
-    $expectedCore=Join-Path (Split-Path -Parent $Executable) '4.1.15.13\Weixin.dll'
+    $expectedCore=Join-Path (Split-Path -Parent $Executable) ($ExpectedVersion+'\Weixin.dll')
     do {
         if($watch.ElapsedMilliseconds -ge $nextDialogCheck){
             Test-HookClientUpdate $Executable

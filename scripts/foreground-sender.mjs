@@ -27,3 +27,38 @@ export class ForegroundSender {
   async probe(executable){try{return (await this.send({probe:true,executable})).accepted===true;}finally{this.close();}}
   close(){this.pending?.reject(Error('FOREGROUND_PROCESS_STOPPED'));this.pending=null;const child=this.child;this.child=null;if(child){child.stdin.end();child.kill();}this.lines?.close();}
 }
+
+// Only respond to an exact, single-use test phrase. Never retry a submission with unknown outcome.
+export async function monitorHelper(root,executable,nonce,{sender=new ForegroundSender(root),timeoutMs=120000,signal,generate,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}){
+  const call=(backgroundHelper,extra)=>sender.send({backgroundHelper,executable,nonce,...extra});
+  const end=Date.now()+timeoutMs;
+  let submitted=false;
+  try{
+    while(!signal?.aborted&&Date.now()<end){
+      const r=await call(generate?'ask':'check');
+      if(signal?.aborted||Date.now()>=end)break;
+      let pair;
+      if(generate&&r.state?.startsWith('question:')){
+        const question=r.state.slice(9);
+        if(!question.trim()||question.length>500)return 'blocked';
+        try{
+          const answer=(await generate(question,signal)).replace(/[\x00-\x1f]+/g,' ').trim();
+          if(!answer||answer.length>600)return 'model';
+          pair={question,answer};
+        }catch{return signal?.aborted?'cancelled':'model';}
+      }
+      if(r.state==='replied')return 'duplicate';
+      if(pair||(!generate&&r.state==='received')){
+        if(signal?.aborted||Date.now()>=end)break;
+        submitted=true;
+        const sent=await call('reply',pair);
+        if(sent.state==='observed')return 'observed';
+        return sent.attempted?'unknown':'blocked';
+      }
+      if(r.state!=='waiting')return 'blocked';
+      await wait(1200);
+    }
+    return signal?.aborted?'cancelled':'expired';
+  }catch{return submitted?'unknown':'blocked';}
+  finally{sender.close();}
+}

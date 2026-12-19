@@ -8,7 +8,18 @@ try {
     try {
       $body=$line | ConvertFrom-Json
       [WhaleForeground]::Attempted=$false
-      if($body.probe) { $ok=[WhaleForeground]::Probe($body.executable) }
+      if($body.backgroundHelper) {
+        $state=[WhaleForeground]::BackgroundHelper($body.executable,$body.nonce,$body.backgroundHelper,$body.question,$body.answer)
+        [Console]::WriteLine((@{state=$state;attempted=[WhaleForeground]::Attempted} | ConvertTo-Json -Compress))
+        continue
+      }
+      if($body.probe) {
+        $flags=[WhaleForeground]::Inspect($body.executable)
+        $controls=@{search=$flags[0];sessions=$flags[1];messages=$flags[2];input=$flags[3];submit=$flags[4]}
+        [Console]::WriteLine((@{accepted=($controls.input -and $controls.submit);attempted=$false;controls=$controls} | ConvertTo-Json -Compress))
+        continue
+      }
+      elseif($body.helperTest) { $ok=[WhaleForeground]::HelperTest($body.executable) }
       elseif($body.openVideo){ $ok=[WhaleForeground]::OpenVideo($body.executable,$body.name,[int]$body.videoSeconds,[int[]]@($body.displaySeconds),[bool]$body.onlyVideo,[int]$body.previousClicks,[string[]]@($body.videoBefore),[string[]]@($body.videoAfter)) }
       elseif($body.favorite){ $ok=[WhaleForeground]::SendFavorite($body.executable,$body.name) }
       elseif($body.attachment){ $ok=[WhaleForeground]::SendAttachment($body.executable,$body.name,$body.attachment) }

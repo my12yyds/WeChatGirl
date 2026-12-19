@@ -4,9 +4,10 @@ $ErrorActionPreference='Stop'
 $rootPath=[IO.Path]::GetFullPath($Root)
 $config=Get-Content -LiteralPath (Join-Path $rootPath 'config/wechatagent.json') -Raw -Encoding UTF8|ConvertFrom-Json
 $configured=if([IO.Path]::IsPathRooted($config.hook.wechatExecutable)){[IO.Path]::GetFullPath($config.hook.wechatExecutable)}else{[IO.Path]::GetFullPath((Join-Path $rootPath $config.hook.wechatExecutable))}
-$bundled=Join-Path $rootPath 'state/hook/wechat-4.1.15.13/Weixin.exe'
+$bundled=Join-Path $rootPath 'state/hook/wechat-4.2.0.12/Weixin.exe'
 $candidates=[Collections.Generic.List[string]]::new()
 $candidates.Add($configured);$candidates.Add($bundled)
+$candidates.Add((Join-Path $rootPath 'state/hook/wechat-4.1.15.13/Weixin.exe'))
 $candidates.Add((Join-Path $rootPath 'state/hook/wechat-4.1.10.27/Weixin.exe'))
 foreach($base in @($env:ProgramFiles,${env:ProgramFiles(x86)},$env:LOCALAPPDATA)){
  if($base){foreach($relative in @('Tencent/Weixin/Weixin.exe','Tencent/WeChat/WeChat.exe')){$candidates.Add((Join-Path $base $relative))}}
@@ -44,4 +45,9 @@ try {
    (Get-FileHash -LiteralPath (Join-Path $current 'wechatagent-text-4.1.15.13.dll')).Hash -eq $record.sha256 -and
    (Get-FileHash -LiteralPath (Join-Path $current 'wechatagent-text-loader.exe')).Hash -eq $record.loaderSha256
 }catch{}
-[pscustomobject]@{clients=@($rows);nativeReady=$nativeReady;currentReady=$currentReady}|ConvertTo-Json -Depth 4 -Compress
+$hook42012Ready=$false
+try{
+ & node (Join-Path $PSScriptRoot 'hook-build-policy.mjs') (Join-Path $rootPath 'state/hook/native-4.2.0.12') '4.2.0.12' 2>$null|Out-Null
+ $hook42012Ready=$LASTEXITCODE -eq 0
+}catch{}
+[pscustomobject]@{clients=@($rows);nativeReady=$nativeReady;currentReady=$currentReady;hook42012Ready=$hook42012Ready}|ConvertTo-Json -Depth 4 -Compress

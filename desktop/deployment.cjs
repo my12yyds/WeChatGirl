@@ -4,7 +4,11 @@ const fs = process.versions.electron ? require('original-fs') : require('node:fs
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const musicPluginUpgrades = {
+const bundledPluginUpgrades = {
+  'group-mute': {
+    '1.0.0':'95e9fd34c5a86b67806ebdf15a4351e750a9668da02ba6282263246a50f8b574',
+    '1.1.0':'bc595a46d484adbd8a3df078699a36f9fcd569cddeae53b0cf3ad4642fdac405',
+  },
   'netease-music': {
     '1.1.0':'c02f5d6dbbd66e1ac91463143dd95c54a8debf3c56460a9b283303d7b662ca12',
   },
@@ -14,15 +18,19 @@ const musicPluginUpgrades = {
   },
 };
 
-async function upgradeBundledMusicPlugin(workspace,bundle){
+async function upgradeBundledPlugin(workspace,bundle){
   const {pathToFileURL}=require('node:url');
   const api=relative=>import(pathToFileURL(path.join(workspace,'packages/plugin-api',relative)).href);
-  const {inspectPackage,directory}=await api('catalog.mjs');
+  const {inspectPackage,directory,packageFiles,hash}=await api('catalog.mjs');
   const target=path.join(workspace,'plugins',bundle.id);
   if(!fs.existsSync(target)||[path.dirname(target),target].some(file=>fs.lstatSync(file).isSymbolicLink()))return false;
   let current;try{current=inspectPackage(target);}catch{return false;}
   // Source revisions identify untouched first-party archives. Existing permissions and settings stay in the catalog.
-  if(current.id!==bundle.id||musicPluginUpgrades[bundle.id][current.version]!==current.revision)return false;
+  const muteFiles=bundle.id==='group-mute'&&current.version==='1.1.0'?packageFiles(target):[];
+  const originalMuteCode=muteFiles.length===3&&muteFiles.some(f=>f.name==='README.md')&&
+    muteFiles.some(f=>f.name==='index.mjs'&&hash(f.data)==='508eee4b182e53d68b6e1cdc7477e3894107cb2450b46c29d26a76d2ce5cec3f')&&
+    muteFiles.some(f=>f.name==='plugin.json'&&hash(f.data)==='b840e863d9b4d9112ec74ba6f9356e012635595d9d51a76896764032c0dfc6c5');
+  if(current.id!==bundle.id||!originalMuteCode&&bundledPluginUpgrades[bundle.id][current.version]!==current.revision)return false;
   const {unpackZip}=await api('zip.mjs');
   const parent=directory(workspace,'state/plugin-archives');
   const staged=fs.mkdtempSync(path.join(parent,bundle.id+'-upgrade-'));
@@ -31,11 +39,13 @@ async function upgradeBundledMusicPlugin(workspace,bundle){
       const destination=path.join(staged,file.name);
       fs.mkdirSync(path.dirname(destination),{recursive:true});fs.writeFileSync(destination,file.data,{flag:'wx'});
     }
+    if(originalMuteCode)fs.copyFileSync(path.join(target,'README.md'),path.join(staged,'README.md'));
     const next=inspectPackage(staged);
+    const legacyMute=bundle.id==='group-mute'&&current.version==='1.0.0';
     if(next.id!==bundle.id||next.version!==bundle.version||
       JSON.stringify(next.permissions)!==JSON.stringify(current.permissions)||
-      JSON.stringify(next.settings)!==JSON.stringify(current.settings)||
-      JSON.stringify(next.configSchema)!==JSON.stringify(current.configSchema))throw Error('音乐插件升级清单不兼容。');
+      !legacyMute&&(JSON.stringify(next.settings)!==JSON.stringify(current.settings)||
+      JSON.stringify(next.configSchema)!==JSON.stringify(current.configSchema)))throw Error('内置插件升级清单不兼容。');
     const backup=path.join(parent,bundle.id+'-'+current.version+'-'+crypto.randomUUID());
     fs.renameSync(target,backup);
     try{fs.renameSync(staged,target);}catch(error){fs.renameSync(backup,target);throw error;}
@@ -49,7 +59,7 @@ async function bootstrapDeployment(resourcesPath, dataHome, progress = () => {},
   if (!fs.existsSync(manifestFile)) return null;
   const manifest = JSON.parse(fs.readFileSync(manifestFile, 'utf8'));
   const wechatVersion=manifest.wechatVersion??'4.1.10.27';
-  if(!['4.1.10.27','4.1.15.13'].includes(wechatVersion))throw new Error('发行包微信版本无效。');
+  if(!['4.1.10.27','4.1.15.13','4.2.0.12'].includes(wechatVersion))throw new Error('发行包微信版本无效。');
   const currentSender=wechatVersion==='4.1.15.13';
   const dshBundled = manifest.dshBundled !== false;
   const workspace = path.join(dataHome, 'workspace');
@@ -98,9 +108,19 @@ async function bootstrapDeployment(resourcesPath, dataHome, progress = () => {},
   const dsh = dshBundled ? path.join(versionRuntime,'dsh','DeepSeek Harness.exe') : previousSettings.dsh || '';
   const client = path.join(workspace, 'state', 'hook', 'wechat-'+wechatVersion);
   if (!fs.existsSync(path.join(client, 'Weixin.exe'))) {
-    progress('正在准备独立匹配微信…');
+    progress('正在准备内置微信…');
     fs.mkdirSync(path.dirname(client), { recursive: true }); await fs.promises.cp(path.join(resourcesPath, 'vendor', 'wechat'), client, { recursive: true });
   }
+  if(wechatVersion==='4.2.0.12'){
+    const nativeSource=path.join(resourcesPath,'vendor/hook-42012');
+    require('./hook-resources.cjs').verifyHook42012(nativeSource);
+    const nativeDir=path.join(workspace,'state/hook/native-4.2.0.12');
+    fs.mkdirSync(nativeDir,{recursive:true});
+    for(const name of ['wechatagent-text-4.2.0.12.dll','wechatagent-text-loader.exe','build.json']){
+      const bytes=fs.readFileSync(path.join(nativeSource,name)),target=path.join(nativeDir,name);
+      if(!fs.existsSync(target)||!fs.readFileSync(target).equals(bytes))fs.writeFileSync(target,bytes);
+    }
+  } else {
   const nativeDir = path.join(workspace, 'state', 'hook', currentSender?'native-4.1.15.13':'native');
   const nativeSource=path.join(resourcesPath,'vendor',currentSender?'hook-current':'hook');
   const nativeFiles=currentSender?['wechatagent-text-4.1.15.13.dll','wechatagent-text-loader.exe','build.json']:['version.dll','build.json'];
@@ -125,6 +145,7 @@ async function bootstrapDeployment(resourcesPath, dataHome, progress = () => {},
     const bytes = fs.readFileSync(source);
     if (!fs.existsSync(target) || crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex') !== crypto.createHash('sha256').update(bytes).digest('hex')) fs.writeFileSync(target,bytes);
   }
+  }
   const configFile = path.join(workspace, 'config', 'wechatagent.json');
   if (!fs.existsSync(configFile)) {
     const config = JSON.parse(fs.readFileSync(path.join(workspace, 'config', 'wechatagent.example.json'), 'utf8'));
@@ -144,21 +165,7 @@ async function bootstrapDeployment(resourcesPath, dataHome, progress = () => {},
       for(const id of bundledIds){
         const bundle=BUNDLED_PLUGINS.find(b=>b.id===id&&(includesAll||b.essential)&&b.zip);
         if(!bundle)throw Error('基础插件登记无效。');
-        if(id==='group-mute'&&bundle.version==='1.1.0'){
-          // Upgrade only the original built-in manifest. Keep its permissions, chat scope and enabled state.
-          const pluginDir=path.join(workspace,'plugins',id),target=path.join(pluginDir,'plugin.json');
-          if(fs.existsSync(target)&&[path.dirname(pluginDir),pluginDir,target].every(file=>!fs.lstatSync(file).isSymbolicLink())&&
-            fs.statSync(target).isFile()&&fs.statSync(target).size<65536&&
-            crypto.createHash('sha256').update(fs.readFileSync(target)).digest('hex')==='af78287b2d8cbd528865fb25ad743c659abc9c4c4bbb85020ee8f50d6a0820da'){
-            const {unpackZip}=await import(pathToFileURL(path.join(workspace,'packages/plugin-api/zip.mjs')).href);
-            const updated=unpackZip(fs.readFileSync(path.join(workspace,bundle.zip))).find(file=>file.name==='plugin.json');
-            if(!updated)throw Error('群聊闭嘴插件清单缺失。');
-            const staging=target+'.'+crypto.randomUUID()+'.tmp';
-            try{fs.writeFileSync(staging,updated.data,{flag:'wx'});fs.renameSync(staging,target);}
-            finally{if(fs.existsSync(staging))fs.unlinkSync(staging);}
-          }
-        }
-        if(Object.hasOwn(musicPluginUpgrades,id))await upgradeBundledMusicPlugin(workspace,bundle);
+        if(Object.hasOwn(bundledPluginUpgrades,id))await upgradeBundledPlugin(workspace,bundle);
         if(bundledPlugins.has(id)||bundle.defaultEnabled&&defaultPlugins.has(id)||!includesAll&&!firstInstall&&!bundle.defaultEnabled)continue;
         if(fs.existsSync(path.join(workspace,'plugins',id))){bundledPlugins.add(id);if(bundle.defaultEnabled)defaultPlugins.add(id);continue;}
         const preview=installer.inspect({name:id+'.zip',zip:fs.readFileSync(path.join(workspace,bundle.zip)).toString('base64')});
